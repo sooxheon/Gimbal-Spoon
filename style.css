@@ -1348,9 +1348,10 @@ svg {
   display: none;
 }
 
+/* 시트 버튼: 피그마 '닫기'·'취소' 버튼과 같은 높이 36 으로 통일 */
 .sheet-btn {
   flex: 1;
-  height: 44px;
+  height: 36px;
   border-radius: 8px;
   background: var(--primary);
   color: var(--white);
@@ -1373,54 +1374,72 @@ svg {
   background: var(--red);
 }
 
-.opt-list {
-  border-radius: 8px;
-  background: var(--white);
-  overflow: hidden;
+/* ---------- 선택지 카드 (피그마 민감도 시트 iPhone 17 - 8 기준, 모든 설정 시트 공통) ---------- */
+.choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
 }
 
-.opt-item {
+.choice-item {
   width: 100%;
-  min-height: 49px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--surface);
+  min-height: 32px;
+  padding: 4px 14px 4px 13px;
+  border-radius: 8px;
+  background: var(--surface);
   display: flex;
   align-items: center;
   gap: 10px;
   text-align: left;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-strong);
+  transition: transform 0.15s ease;
 }
 
-.opt-item:last-child {
-  border-bottom: 0;
+.choice-item.has-hint {
+  padding-top: 8px;
+  padding-bottom: 8px;
 }
 
-.opt-item small {
-  display: block;
-  margin-top: 2px;
-  font-size: 11px;
+.choice-item:active {
+  transform: scale(0.98);
+}
+
+.choice-item:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.choice-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.choice-label {
+  font-size: 12px;
   font-weight: 400;
+  color: #000;
+}
+
+.choice-text small {
+  font-size: 10px;
   color: var(--muted-2);
 }
 
-.opt-item .opt-text {
-  flex: 1;
-  padding: 10px 0;
+.choice-check {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
 }
 
-.opt-check {
-  opacity: 0;
-  color: var(--primary);
-}
-
-.opt-item.is-selected {
-  color: var(--primary);
-}
-
-.opt-item.is-selected .opt-check {
-  opacity: 1;
+.choice-icon,
+.choice-check img,
+.setting-icon {
+  display: block;
+  flex-shrink: 0;
 }
 
 .field {
@@ -1439,9 +1458,9 @@ svg {
 .field input {
   height: 46px;
   padding: 0 14px;
-  border: 1px solid #d6e2f5;
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: var(--white);
+  background: var(--surface);
   font: inherit;
   font-size: 15px;
   color: var(--text-strong);
@@ -1464,9 +1483,9 @@ svg {
 }
 
 .info-box + .info-box,
-.info-box + .opt-list,
-.opt-list + .info-box {
-  margin-top: 10px;
+.info-box + .choice-list,
+.choice-list + .info-box {
+  margin-top: 15px;
 }
 
 .info-row {
@@ -1488,25 +1507,24 @@ svg {
   color: var(--red);
 }
 
+/* 도움말: 선택지 카드와 같은 하늘색 카드로 통일 */
 .faq {
-  border-radius: 8px;
-  background: var(--white);
-  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
 }
 
 .faq details {
-  border-bottom: 1px solid var(--surface);
-}
-
-.faq details:last-child {
-  border-bottom: 0;
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
 }
 
 .faq summary {
-  padding: 14px 16px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-strong);
+  padding: 9px 14px 9px 13px;
+  font-size: 12px;
+  font-weight: 400;
+  color: #000;
   cursor: pointer;
   list-style: none;
 }
@@ -1526,7 +1544,7 @@ svg {
 }
 
 .faq p {
-  padding: 0 16px 14px;
+  padding: 0 13px 12px;
   font-size: 12px;
   line-height: 1.6;
   color: var(--text);
@@ -1539,8 +1557,7 @@ svg {
   text-underline-offset: 2px;
 }
 
-.setting-item:focus-visible,
-.opt-item:focus-visible {
+.setting-item:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: -2px;
 }
@@ -1573,14 +1590,14 @@ svg {
   transform: translate(-50%, 0);
 }
 
-/* 바텀시트가 열려 있을 땐 위쪽(상태바 아래)에 표시 */
-.app.has-sheet .toast {
+/* 설정 화면 · 바텀시트에서 뜨는 알림은 위쪽(상태바 아래)에 표시 */
+.toast.is-top {
   top: calc(var(--statusbar-h) + 8px);
   bottom: auto;
   transform: translate(-50%, -8px);
 }
 
-.app.has-sheet .toast.is-show {
+.toast.is-top.is-show {
   transform: translate(-50%, 0);
 }
 

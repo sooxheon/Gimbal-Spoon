@@ -75,6 +75,7 @@
     name: '이주호',
     bio: '나의 식사 관찰 일지',
     hand: 'right',       // right | left | both
+    sensitivity: 'high', // high | mid | low  (짐벌 스푼 반응 민감도)
     autoRecord: true,
     unit: 'g',           // g | ms2
     notify: 3,           // 0(끄기) | 1 | 2 | 3
@@ -416,6 +417,7 @@
         avgFrequencyHz: result.avgFrequencyHz,
         avgIntensityG: result.avgIntensityG,
         hand: settings.hand,
+        sensitivity: settings.sensitivity,
       });
       saveHistory();
       renderHome();
@@ -778,8 +780,11 @@
 
   /* 설정용 시트에 내용 채우기 */
   const optLayer = $('#optionLayer');
-  const CHECK_SVG =
-    '<svg class="opt-check" width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3.5 9.5L7.5 13.5L14.5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  // 피그마 민감도 시트(iPhone 17 - 8)의 체크박스 / 화살표
+  const checkboxHtml = (on) =>
+    `<span class="choice-check"><img src="assets/icons/checkbox-${on ? 'on' : 'off'}.svg" width="20" height="20" alt="" /></span>`;
+  const CHEVRON_HTML =
+    '<span class="choice-check"><svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true"><path d="M4.875 9.75L8.125 6.5L4.875 3.25" stroke="#758078" stroke-width="1.7" stroke-linecap="round"/></svg></span>';
 
   /**
    * @param {object} o
@@ -798,7 +803,7 @@
     actions.forEach((a) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'sheet-btn' + (a.kind ? ` is-${a.kind}` : '');
+      btn.className = 'sheet-btn' + (a.kind ? ` is-${a.kind}` : '') + (a.size ? ` is-${a.size}` : '');
       btn.textContent = a.label;
       btn.addEventListener('click', () => {
         const keepOpen = a.onClick ? a.onClick() === false : false;
@@ -810,31 +815,57 @@
     if (onMount) onMount($('#optBody'));
   }
 
-  /* 선택지 시트 */
-  function choose({ title, desc, options, value, onSelect }) {
+  /**
+   * 선택지 시트 (피그마 민감도 시트 스타일로 통일)
+   * - mode 'select': 체크박스로 고르고 '닫기'로 닫음 (시트는 열린 채로 유지)
+   * - mode 'action': 항목을 누르면 바로 실행 후 닫음 (오른쪽 화살표)
+   * @param {{value:any, label:string, hint?:string, icon?:string}[]} o.options  icon = 이미지 경로
+   */
+  function choose({ title, desc, options, value, onSelect, mode = 'select' }) {
+    const isSelect = mode === 'select';
+    const same = (a, b) => String(a) === String(b);
     const body =
-      '<div class="opt-list">' +
+      `<div class="choice-list"${isSelect ? ` role="radiogroup" aria-label="${esc(title)}"` : ''}>` +
       options
-        .map(
-          (o) => `
-        <button type="button" class="opt-item${o.value === value ? ' is-selected' : ''}" data-value="${esc(o.value)}">
-          <span class="opt-text">${esc(o.label)}${o.hint ? `<small>${esc(o.hint)}</small>` : ''}</span>
-          ${CHECK_SVG}
-        </button>`
-        )
+        .map((o) => {
+          const on = isSelect && same(o.value, value);
+          return `
+        <button type="button" class="choice-item${o.hint ? ' has-hint' : ''}" data-value="${esc(o.value)}"${
+            isSelect ? ` role="radio" aria-checked="${on}"` : ''
+          }>
+          ${o.icon ? `<img class="choice-icon" src="${o.icon}" width="24" height="24" alt="" />` : ''}
+          <span class="choice-text">
+            <span class="choice-label">${esc(o.label)}</span>
+            ${o.hint ? `<small>${esc(o.hint)}</small>` : ''}
+          </span>
+          ${isSelect ? checkboxHtml(on) : CHEVRON_HTML}
+        </button>`;
+        })
         .join('') +
       '</div>';
     showOptionSheet({
       title,
       desc,
       body,
-      actions: [{ label: '닫기', kind: 'soft' }],
+      actions: [{ label: '닫기' }],
       onMount(root) {
-        $$('.opt-item', root).forEach((btn) =>
+        const items = $$('.choice-item', root);
+        items.forEach((btn) =>
           btn.addEventListener('click', () => {
-            const opt = options.find((o) => String(o.value) === btn.dataset.value);
+            const opt = options.find((o) => same(o.value, btn.dataset.value));
+            if (!isSelect) {
+              closeSheet(optLayer);
+              onSelect(opt.value);
+              return;
+            }
+            if (same(opt.value, value)) return;
+            value = opt.value;
+            items.forEach((b) => {
+              const on = b === btn;
+              b.setAttribute('aria-checked', String(on));
+              b.querySelector('.choice-check').outerHTML = checkboxHtml(on);
+            });
             onSelect(opt.value);
-            closeSheet(optLayer);
           })
         );
       },
@@ -884,6 +915,16 @@
   let toastTimer = null;
   function toast(msg) {
     const el = $('#toast');
+    // 설정 화면이나 바텀시트에서 뜨는 알림은 모두 위쪽(상태바 아래)에 표시
+    const top = currentScreen === 'settings' || !!openLayer;
+    if (top !== el.classList.contains('is-top')) {
+      // 위치가 바뀔 때 미끄러지는 효과 없이 바로 옮김
+      el.style.transition = 'none';
+      el.classList.remove('is-show');
+      el.classList.toggle('is-top', top);
+      void el.offsetWidth;
+      el.style.transition = '';
+    }
     el.textContent = msg;
     el.classList.add('is-show');
     clearTimeout(toastTimer);
@@ -894,6 +935,7 @@
      설정 화면
      ========================================================= */
   const HAND_LABEL = { right: '오른손', left: '왼손', both: '양손' };
+  const SENS_LABEL = { high: '높음', mid: '보통', low: '낮음' };
   const NOTIFY_LABEL = { 0: '끄기', 1: '하루 1회', 2: '하루 2회', 3: '하루 3회' };
   const NOTIFY_TIMES = {
     1: ['12:00'],
@@ -904,7 +946,7 @@
   function renderSettings() {
     $('#profileName').textContent = settings.name;
     $('#profileBio').textContent = settings.bio;
-    $('#valHand').textContent = HAND_LABEL[settings.hand];
+    $('#valSensitivity').textContent = SENS_LABEL[settings.sensitivity];
     $('#valUnit').textContent = unitName();
     $('#valNotify').textContent = NOTIFY_LABEL[settings.notify];
     const tg = $('.toggle[data-setting="autoRecord"]');
@@ -997,7 +1039,7 @@
             <div class="info-row"><span>상태</span><b>${status}</b></div>
             <div class="info-row"><span>배터리</span><b>${device.connected ? Math.round(device.battery) + '%' : '-'}</b></div>
             <div class="info-row"><span>펌웨어</span><b>${esc(device.firmware)}</b></div>
-            <div class="info-row"><span>사용하는 손</span><b>${HAND_LABEL[settings.hand]}</b></div>
+            <div class="info-row"><span>민감도</span><b>${SENS_LABEL[settings.sensitivity]}</b></div>
           </div>`,
         actions: [
           {
@@ -1031,19 +1073,20 @@
       });
     },
 
-    hand() {
+    // 피그마: iPhone 17 - 8 (민감도 시트) – 체크박스로 고르고 '닫기'로 닫음
+    sensitivity() {
       choose({
-        title: '주로 사용하는 손',
-        desc: '스푼의 보정 방향을 맞추는 데 사용돼요.',
-        value: settings.hand,
-        options: [
-          { value: 'right', label: '오른손' },
-          { value: 'left', label: '왼손' },
-          { value: 'both', label: '양손', hint: '두 손을 번갈아 사용해요' },
-        ],
+        title: '민감도',
+        desc: '민감도가 높을수록 떨림에 더 민감하게 반응합니다.',
+        value: settings.sensitivity,
+        options: ['high', 'mid', 'low'].map((v) => ({
+          value: v,
+          label: SENS_LABEL[v],
+          icon: `assets/icons/signal-${v}.svg`,
+        })),
         onSelect: (v) => {
-          updateSetting('hand', v);
-          toast(`${HAND_LABEL[v]}으로 설정했어요`);
+          updateSetting('sensitivity', v);
+          toast(`민감도를 ${SENS_LABEL[v]}(으)로 바꿨어요`);
         },
       });
     },
@@ -1065,6 +1108,7 @@
         onSelect: (v) => {
           updateSetting('unit', v);
           applyUnits();
+          toast(`떨림 세기 단위를 ${unitName()}(으)로 바꿨어요`);
         },
       });
     },
@@ -1099,6 +1143,7 @@
         title: '기록 내보내기',
         desc: '엑셀에서 열 수 있는 CSV 파일로 저장해요.',
         value: null,
+        mode: 'action',
         options: [
           { value: 'history', label: '측정 기록', hint: `저장된 측정 ${history.length}건` },
           { value: 'weekly', label: '주간 리포트', hint: `${reportData.label} (리포트 화면에서 보고 있는 주)` },
@@ -1222,7 +1267,7 @@
       return;
     }
     const u = unitLabel();
-    const rows = [['날짜', '시작 시각', '측정 시간', '평균 주파수(Hz)', `평균 세기(${u})`, '사용한 손']];
+    const rows = [['날짜', '시작 시각', '측정 시간', '평균 주파수(Hz)', `평균 세기(${u})`, '사용한 손', '민감도']];
     history.forEach((r) => {
       const d = new Date(r.startedAt);
       rows.push([
@@ -1232,6 +1277,7 @@
         r.avgFrequencyHz.toFixed(2),
         fmtAmp(r.avgIntensityG, 3),
         HAND_LABEL[r.hand] || '',
+        SENS_LABEL[r.sensitivity] || '',
       ]);
     });
     // 파일 이름은 영문으로 (일부 환경에서 한글 파일명이 'download' 로 바뀌는 문제 방지)
