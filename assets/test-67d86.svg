@@ -1,0 +1,10 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="bluetooth" clip-path="url(#clip0_0_75)">
+<path id="Vector" d="M4.6672 4.6664L8 8M8 8L11.3328 11.3336L8 14.6672V8ZM8 8V1.3328L11.3328 4.6664L8 8ZM8 8L4.6672 11.3336" stroke-width="1.7" stroke-linecap="round" stroke="#46536A"/>
+</g>
+<defs>
+<clipPath id="clip0_0_75">
+<rect width="16" height="16" fill="white"/>
+</clipPath>
+</defs>
+</svg>
