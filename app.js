@@ -72,16 +72,23 @@
   };
 
   const DEFAULT_SETTINGS = {
-    name: '이주호',
+    name: '사용자',
     bio: '나의 식사 관찰 일지',
     hand: 'right',       // right | left | both
     sensitivity: 'high', // high | mid | low  (짐벌 스푼 반응 민감도)
     autoRecord: true,
     unit: 'g',           // g | ms2
     notify: 3,           // 0(끄기) | 1 | 2 | 3
+    nameSet: false,      // 사용자가 '프로필 수정'에서 직접 이름을 저장했는지
   };
 
-  const settings = { ...DEFAULT_SETTINGS, ...store.get(STORE_KEY, {}) };
+  const savedSettings = store.get(STORE_KEY, {});
+  // 예전 버전은 기본 이름까지 함께 저장해 뒀음 → 직접 바꾼 이름(nameSet)이 아니면 기본 이름 사용
+  if (!savedSettings.nameSet) {
+    delete savedSettings.name;
+    delete savedSettings.nameSet;
+  }
+  const settings = { ...DEFAULT_SETTINGS, ...savedSettings };
   const saveSettings = () => store.set(STORE_KEY, settings);
 
   let history = store.get(HISTORY_KEY, []);
@@ -203,7 +210,9 @@
 
   function callName(full) {
     const n = (full || '').trim();
-    // 한글 세 글자 이름이면 성을 빼고 부르기 (이주호 → 주호)
+    // 한글 세 글자 이름이면 성을 빼고 부르기 (홍길동 → 길동)
+    // 단, 기본 이름 '사용자'는 그대로 (→ '용자'가 되지 않도록)
+    if (n === DEFAULT_SETTINGS.name) return n;
     return /^[가-힣]{3}$/.test(n) ? n.slice(1) : n;
   }
 
@@ -1008,6 +1017,7 @@
                 return false;
               }
               settings.name = name;
+              settings.nameSet = true;
               settings.bio = $('#inBio').value.trim() || DEFAULT_SETTINGS.bio;
               saveSettings();
               renderSettings();
