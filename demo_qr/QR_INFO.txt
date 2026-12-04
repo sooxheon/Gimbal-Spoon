@@ -1,0 +1,4 @@
+01_join_wifi.png: Wi-Fi EasierEat-Test / password spoon2026
+02_open_spoon.png: http://192.168.4.1  (team app; setup page for the team: http://192.168.4.1/test)
+Connect Wi-Fi FIRST. Most phones then open the app automatically.
+These QR codes are for local on-site demonstration only.

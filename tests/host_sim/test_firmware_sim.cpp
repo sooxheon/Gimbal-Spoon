@@ -1,0 +1,231 @@
+// PC simulation of the ESP32 sketch: fake MPU6050 on the HANDLE, fake servos,
+// a 3-D two-axis gimbal model, and hand tremor. Checks API, auto leveling, tremor,
+// web file serving and safety stops. It does NOT replace a test on the real board.
+// Build & run (from the repository folder, after tools/build_web_files.py):
+//   g++ -std=c++17 -I tests/host_sim/stubs -I firmware/Easier_Eat_SG92R_Web tests/host_sim/test_firmware_sim.cpp -o sim && ./sim
+#include "Arduino.h"
+#include "Wire.h"
+#include "WiFi.h"
+#include "WebServer.h"
+#include "Preferences.h"
+#include <random>
+
+uint64_t g_fakeUs = 0;
+FakeSerial Serial;
+std::map<int, uint32_t> g_ledcDuty;
+FakeMpu g_mpu;
+TwoWire Wire;
+WiFiClass WiFi;
+std::map<std::string, float> g_prefs;
+
+#include "Easier_Eat_SG92R_Web.ino"
+
+// ---------------- 3-D model ----------------
+struct M3 { double a[3][3]; };
+M3 mul(const M3 &x, const M3 &y) { M3 r{}; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) r.a[i][j] += x.a[i][k] * y.a[k][j]; return r; }
+M3 tr(const M3 &x) { M3 r{}; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) r.a[i][j] = x.a[j][i]; return r; }
+M3 rx(double d) { double c = cos(d / 57.29577951), s = sin(d / 57.29577951); return M3{{{1, 0, 0}, {0, c, -s}, {0, s, c}}}; }
+M3 ry(double d) { double c = cos(d / 57.29577951), s = sin(d / 57.29577951); return M3{{{c, 0, s}, {0, 1, 0}, {-s, 0, c}}}; }
+M3 rz(double d) { double c = cos(d / 57.29577951), s = sin(d / 57.29577951); return M3{{{c, -s, 0}, {s, c, 0}, {0, 0, 1}}}; }
+
+struct Plant {
+  double hRoll = 0, hPitch = 0, hYaw = 0;   // handle attitude (what the hand does), ZYX
+  double tremHz = 0, tremDeg = 0, tremG = 0; // hand tremor: rotation amplitude and linear acceleration
+  double servoOff[2] = {0, 0};
+  int axis1 = 0, axis2 = 1, outer = 1, trueSign1 = -1, trueSign2 = 1;
+  double degPerUs = 0.09, tau = 0.06, t = 0;
+  float gyroBias[3] = {1.5f, -0.8f, 0.3f};
+  float noiseDps = 0.05f;
+  double trem() const { return tremDeg * sin(2 * 3.14159265 * tremHz * t); }
+  M3 handle() const { return mul(rz(hYaw), mul(ry(hPitch), rx(hRoll + trem()))); }
+  M3 joint(int axis, double deg) const { return axis == 0 ? rx(deg) : ry(deg); }
+  M3 spoon() const {
+    M3 j1 = joint(axis1, trueSign1 * degPerUs * servoOff[0]);
+    M3 j2 = joint(axis2, trueSign2 * degPerUs * servoOff[1]);
+    return outer == 1 ? mul(handle(), mul(j1, j2)) : mul(handle(), mul(j2, j1));
+  }
+  double spoonTilt() const { return acos(fmin(1.0, spoon().a[2][2])) * 57.29577951; }
+  double handleTilt() const { return acos(fmin(1.0, handle().a[2][2])) * 57.29577951; }
+} plant;
+std::mt19937 rng(1);
+bool testPagePing = false;
+uint32_t lastPing = 0;
+M3 prevHandle = plant.handle();
+
+int pulseFromDuty(int pin) { return (int)lroundf(g_ledcDuty[pin] * 20000.0f / 16384.0f); }
+bool pwmOn() { return g_ledcDuty[PIN_SERVO1] || g_ledcDuty[PIN_SERVO2]; }
+
+void step(double dtS) {
+  int pins[2] = {PIN_SERVO1, PIN_SERVO2};
+  for (int i = 0; i < 2; i++)
+    if (g_ledcDuty[pins[i]]) plant.servoOff[i] += ((pulseFromDuty(pins[i]) - 1500) - plant.servoOff[i]) * dtS / plant.tau;
+  plant.t += dtS;
+  M3 h = plant.handle();
+  M3 rel = mul(tr(prevHandle), h);
+  prevHandle = h;
+  double w[3] = {(rel.a[2][1] - rel.a[1][2]) / (2 * dtS), (rel.a[0][2] - rel.a[2][0]) / (2 * dtS), (rel.a[1][0] - rel.a[0][1]) / (2 * dtS)};
+  std::normal_distribution<float> n(0, plant.noiseDps);
+  double lin = plant.tremG * sin(2 * 3.14159265 * plant.tremHz * plant.t);
+  g_mpu.ax = (float)(h.a[2][0] + 0.6 * lin); g_mpu.ay = (float)(h.a[2][1] + 0.8 * lin); g_mpu.az = (float)h.a[2][2];
+  g_mpu.gx = (float)(w[0] * 57.29577951) + plant.gyroBias[0] + n(rng);
+  g_mpu.gy = (float)(w[1] * 57.29577951) + plant.gyroBias[1] + n(rng);
+  g_mpu.gz = (float)(w[2] * 57.29577951) + plant.gyroBias[2] + n(rng);
+  g_fakeUs += (uint64_t)(dtS * 1e6);
+  if (testPagePing && millis() - lastPing >= 400) { lastPing = millis(); server.request(HTTP_POST, "/api/ping"); }
+  loop();
+}
+void run(double seconds, std::function<void(double)> each = nullptr) {
+  int n = (int)(seconds * 1000);
+  for (int i = 0; i < n; i++) { if (each) each(i / 1000.0); step(0.001); }
+}
+
+// ---------------- helpers ----------------
+int failures = 0;
+void check(bool c, const std::string &m) { std::printf("%s %s\n", c ? "ok  " : "FAIL", m.c_str()); if (!c) failures++; }
+std::string jget(const std::string &b, const std::string &k) {
+  auto i = b.find("\"" + k + "\":"); if (i == std::string::npos) return "";
+  i += k.size() + 3; size_t j = i;
+  if (b[i] == '"') { j = b.find('"', i + 1); return b.substr(i + 1, j - i - 1); }
+  while (j < b.size() && b[j] != ',' && b[j] != '}') j++;
+  return b.substr(i, j - i);
+}
+FakeResponse post(const std::string &p, std::map<std::string, std::string> a = {}) { return server.request(HTTP_POST, p, a); }
+FakeResponse get(const std::string &p, const std::string &host = "192.168.4.1") { return server.request(HTTP_GET, p, {}, host); }
+FakeResponse state() { return get("/api/state"); }
+float jf(const std::string &k) { return std::stof(jget(state().body, k)); }
+std::string js(const std::string &k) { return jget(state().body, k); }
+void hold(double r = 0, double p = 0) {
+  plant.hRoll = r; plant.hPitch = p; plant.hYaw = 0; plant.tremDeg = plant.tremG = 0;
+  prevHandle = plant.handle(); run(1.0);
+}
+void reboot() {  // fresh RAM, same flash
+  mechanicsSet = calibrated = calibrating = false; mode = MODE_OFF; testPingSeen = false;
+  estimatorReady = false; inUse = false; stillMs = busyMs = 0; motionDps = 0;
+  gyroBias[0] = gyroBias[1] = gyroBias[2] = 0; g_ledcDuty.clear(); plant.servoOff[0] = plant.servoOff[1] = 0;
+  setup();
+}
+const std::map<std::string, std::string> RIGHT = {{"swap", "0"}, {"sign1", "-1"}, {"sign2", "1"}, {"outer", "1"}};
+char msg[220];
+bool st_find(const std::string &s, const char *x) { return s.find(x) != std::string::npos; }
+
+int main() {
+  g_prefs.clear();
+  setup();
+  run(0.5);
+
+  // --- boot without saved setup ---
+  check(!pwmOn() && js("level") == "1" && js("levelText") == "설정 필요", "fresh board: no pulses, auto leveling waits for setup");
+  check(WiFi.maxClients == 1 && js("battery") == "82" && js("fw") == "0.5.0", "1 Wi-Fi client, placeholder battery 82, fw 0.5.0");
+
+  // --- web files ---
+  auto app = get("/");
+  check(app.code == 200 && app.gzip && app.type.find("text/html") == 0 && app.cache == "no-cache", "GET / -> team app (gzip, no-cache)");
+  check(get("/test").code == 302 && get("/test").location == "/test/", "/test redirects to /test/");
+  auto testIdx = get("/test/");
+  check(testIdx.code == 200 && testIdx.gzip, "GET /test/ -> setup page");
+  auto font = get("/assets/fonts/Pretendard-subset.woff2");
+  check(font.code == 200 && !font.gzip && font.type == "font/woff2" && font.body.size() > 50000 && font.cache == "max-age=86400",
+        "font served as woff2 (" + std::to_string(font.body.size()) + " bytes)");
+  check(get("/assets/icons/signal-high.svg").code == 200 && get("/device-link.js").code == 200, "icons and device-link.js served");
+  check(get("/firmware/x.ino").code == 404 && get("/api/nothing").code == 404, "unknown file / API -> 404");
+  auto cap = get("/generate_204", "connectivitycheck.gstatic.com");
+  check(cap.code == 302 && cap.location == "http://192.168.4.1/", "captive portal redirects OS check to the app");
+
+  // --- setup on /test (page open = pings) ---
+  testPagePing = true; run(0.5);
+  check(js("level") == "1", "setup page open, still 'setup needed'");
+  check(post("/api/mechanics", RIGHT).code == 200, "axis/sign applied");
+  hold(0, 0);
+  post("/api/calibrate"); run(0.5);
+  check(pulseFromDuty(PIN_SERVO1) == 1500, "calibration centers servos");
+  run(2.0);
+  check(js("calibrated") == "true" && js("level") == "3", "calibrated; auto paused while setup page is open (점검 중)");
+  check(!pwmOn(), "no pulses while setup page is open and idle");
+  check(post("/api/save").code == 200 && js("setupSaved") == "true" && g_prefs["mech"] == 1 && g_prefs["cal"] == 1, "save stores axis/sign and reference");
+
+  // --- closing the setup page starts auto leveling (no phone needed) ---
+  testPagePing = false; run(4.5);
+  check(js("level") == "5" && pwmOn(), "setup page closed -> auto leveling active (작동 중)");
+  double n0[3] = {plant.spoon().a[2][0], plant.spoon().a[2][1], plant.spoon().a[2][2]};
+  run(3.0, [](double t) { plant.hRoll = 8 * fmin(t / 2, 1.0); plant.hPitch = -6 * fmin(t / 2, 1.0); });
+  M3 s = plant.spoon();
+  double moved = acos(fmin(1.0, s.a[2][0] * n0[0] + s.a[2][1] * n0[1] + s.a[2][2] * n0[2])) * 57.29577951;
+  snprintf(msg, sizeof msg, "no app: slow 8/6 deg tilt -> spoon moved %.2f deg (handle %.1f)", moved, plant.handleTilt());
+  check(moved < 1.5 && js("level") == "5", msg);
+  run(30.0);
+  check(js("level") == "5" && pwmOn(), "keeps leveling beyond 20 s without any phone");
+
+  // --- reboot: starts by itself from saved setup ---
+  reboot();
+  hold(8, -6);
+  run(2.0);
+  snprintf(msg, sizeof msg, "after reboot: auto leveling with saved setup, spoon tilt %.2f deg", plant.spoonTilt());
+  check(js("level") == "5" && js("setupSaved") == "true" && plant.spoonTilt() < 1.5, msg);
+
+  // --- rest when put down, wake when picked up ---
+  run(61.0);
+  check(js("level") == "6" && !pwmOn(), "still for 60 s -> servos rest (쉬는 중)");
+  run(1.0, [](double t) { plant.hRoll = 8 - 10 * fmin(t, 0.5); });   // lifted: ~10 deg/s
+  check(js("level") == "5" && pwmOn(), "picked up -> leveling again");
+
+  // --- suspend at large tilt, resume when back ---
+  hold(0, 0);
+  run(1.0, [](double t) { plant.hRoll = 35 * fmin(t / 0.5, 1.0); });
+  check(js("level") == "7" && !pwmOn(), "35 deg from reference -> paused (멈춤)");
+  run(2.0, [](double t) { plant.hRoll = 35 - 30 * fmin(t / 0.5, 1.0); });
+  check(js("level") == "5" && pwmOn(), "back near reference -> resumes");
+
+  // --- tremor measurement and 'in use' ---
+  hold(0, 0); run(6.0);
+  check(js("inUse") == "false" && jf("tremorHz") == 0, "lying still -> not in use, no tremor");
+  plant.tremHz = 5.0; plant.tremDeg = 0.4; plant.tremG = 0.12;
+  run(4.0);
+  snprintf(msg, sizeof msg, "5 Hz hand tremor -> %.2f Hz, %.3f g, inUse %s", jf("tremorHz"), jf("tremorG"), js("inUse").c_str());
+  check(fabsf(jf("tremorHz") - 5.0f) < 0.3f && jf("tremorG") > 0.05f && js("inUse") == "true", msg);
+  double peak = 0;
+  run(2.0, [&](double) { peak = fmax(peak, plant.spoonTilt()); });
+  snprintf(msg, sizeof msg, "while trembling (0.4 deg handle wobble) spoon stays within %.2f deg", peak);
+  check(peak < 1.0, msg);
+  plant.tremDeg = plant.tremG = 0; run(7.0);
+  check(js("inUse") == "false", "put down -> not in use after 5 s still");
+
+  // --- settings from the app ---
+  check(post("/api/settings", {{"threshold", "0.3"}, {"persist", "1"}}).code == 200 && g_prefs["threshold"] == 0.3f && jf("savedThreshold") == 0.3f,
+        "app sensitivity (0.3) applied and stored");
+  check(post("/api/settings", {{"autoLevel", "0"}}).code == 200 && js("level") == "0", "auto leveling off -> 꺼짐");
+  run(0.2);
+  check(!pwmOn() && g_prefs["auto"] == 0, "off is stored and pulses stop");
+  post("/api/settings", {{"autoLevel", "1"}}); run(1.5);
+  check(js("level") == "5", "auto leveling on again");
+  check(post("/api/settings", {{"autoLevel", "2"}}).code == 400 && post("/api/settings", {}).code == 400, "invalid settings -> 400");
+
+  // --- /test tools still work and pause auto ---
+  testPagePing = true; run(0.5);
+  check(js("level") == "3" && !pwmOn(), "setup page opened again -> auto paused");
+  post("/api/mode", {{"mode", "1"}});
+  run(0.5); int a = pulseFromDuty(PIN_SERVO1);
+  run(1.5); int b = pulseFromDuty(PIN_SERVO1);
+  check(a == 1500 && b == 1560 && g_ledcDuty[PIN_SERVO2] == 0, "servo 1 test still works (1500 -> 1560 us)");
+  run(2.2);
+  check(js("mode") == "0" && !pwmOn(), "servo test ends, auto stays paused while page is open");
+  post("/api/mode", {{"mode", "3"}});
+  testPagePing = false; run(3.0);
+  check(js("mode") == "0" && st_find(js("status"), "웹 연결 끊김"), "test output mode still stops without heartbeat");
+  run(1.5);
+  check(js("level") == "5", "page closed -> auto resumes");
+
+  // --- stall and sensor loss in auto mode ---
+  g_fakeUs += 100000; loop(); run(0.2);
+  check(js("level") == "5" && pwmOn(), "one slow loop (100 ms) -> skipped, keeps leveling");
+  g_mpu.present = false; run(0.1);
+  check(js("level") == "2" && !pwmOn(), "sensor lost -> pulses off (센서 확인 필요)");
+  g_mpu.present = true; run(4.0);
+  check(js("imu") == "true" && js("level") == "5", "sensor back -> auto leveling resumes");
+
+  // --- reboot keeps app sensitivity ---
+  reboot(); run(0.5);
+  check(fabsf(jf("threshold") - 0.3f) < 1e-4f && js("autoLevel") == "true", "after reboot: stored sensitivity 0.3 and auto on");
+
+  std::printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
+  return failures ? 1 : 0;
+}

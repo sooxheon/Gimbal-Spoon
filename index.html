@@ -5,8 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#f7faff" />
   <title>온결 스푼</title>
-  <!-- Pretendard 폰트 (피그마 디자인 폰트) -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+  <!-- Pretendard 폰트: 스푼 보드에는 인터넷이 없어서 style.css 의 @font-face 로 앱 안에 담은 글꼴을 씀 -->
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -414,5 +413,7 @@
     (메모장으로 저장했다면 app.js.txt 로 저장됐을 수 있어요)
   </div>
   <script src="app.js" onerror="document.getElementById('loadError').classList.add('is-show')"></script>
+  <!-- 스푼 기기 연결 (기기가 없으면 아무것도 하지 않음) -->
+  <script src="device-link.js"></script>
 </body>
 </html>

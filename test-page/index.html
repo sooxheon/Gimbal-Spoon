@@ -1,0 +1,25 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>온결 스푼 — 기기 점검 (팀원용)</title>
+<link rel="stylesheet" href="styles.css">
+<main><h1>온결 스푼 · 기기 점검</h1><p class="muted">팀원용 페이지입니다 (사용자 앱: <a href="/">192.168.4.1</a>). SG92R × 2 짐벌 / <b>손잡이에 고정된</b> MPU6050<br>조립을 마친 뒤 한 번, 그리고 분해·재조립했을 때만 사용합니다. 축·방향·영점·계수를 맞추고 <b>설정 저장</b>을 누르면, 그다음부터는 전원만 켜도 수평 보정이 자동으로 작동합니다.<br><b>이 페이지가 열려 있는 동안 자동 수평 보정은 일시정지</b>되고, 닫으면 약 3초 뒤 다시 작동합니다.</p>
+<button class="stop" id="stop">■ 보정·서보 신호 중지</button><div id="notice" role="alert"></div>
+<section><h2>1. 손잡이 센서</h2><p id="status">연결 중…</p><div class="grid"><div class="tile">손잡이 Roll<div class="value" id="roll">—</div></div><div class="tile">손잡이 Pitch<div class="value" id="pitch">—</div></div></div><p class="muted" id="detail"></p><canvas id="chart" width="650" height="150"></canvas><p class="muted">파랑: Roll / 초록: Pitch (영점 후에는 영점 대비 변화) · 웹 표시 약 2Hz · 떨림 주파수 분석용 원시 기록이 아닙니다.<br>센서는 손잡이만 측정합니다. 스푼이 실제로 수평인지는 눈으로 확인해야 합니다.</p></section>
+<section><h2>2. 서보와 축 방향 확인</h2><p class="muted">먼저 기구 없이 서보를 확인하세요. 시험 버튼은 중앙 → 펄스 +60μs → 중앙으로 약 4초간 움직입니다. 첫 구동 시 중앙으로 갑자기 움직일 수 있습니다.</p><button data-mode="1">서보 1 시험</button><button data-mode="2">서보 2 시험</button><button data-mode="3">두 서보 중앙 · 20초</button>
+<p class="muted"><b>① 축:</b> 손잡이를 서보 1의 회전축을 중심으로 기울여 보세요. 위 Roll과 Pitch 중 크게 변하는 값이 서보 1의 축입니다.</p>
+<label>서보가 담당하는 축 <select id="swap"><option value="0">서보 1 = Roll / 서보 2 = Pitch</option><option value="1">서보 1 = Pitch / 서보 2 = Roll</option></select></label>
+<p class="muted"><b>② 바깥 축:</b> 손잡이에 몸체가 직접 고정된 서보입니다. 다른 서보는 이 서보에 실려 함께 돕니다.</p>
+<label>손잡이에 직접 고정된 서보 <select id="outer"><option value="1">서보 1</option><option value="2">서보 2</option></select></label>
+<p class="muted"><b>③ 방향:</b> 서보 시험(+60μs) 때 스푼이 도는 방향을, 해당 각도(Roll 또는 Pitch)가 커지도록 손잡이를 기울이는 방향과 비교하세요.</p>
+<label>서보 1: +펄스 때 스푼 회전이 각도 + 방향과 <select id="sign1"><option value="1">같음 (+)</option><option value="-1">반대 (−)</option></select></label>
+<label>서보 2: +펄스 때 스푼 회전이 각도 + 방향과 <select id="sign2"><option value="1">같음 (+)</option><option value="-1">반대 (−)</option></select></label>
+<button id="mechanics">축·방향 적용</button><p class="muted">적용한 값은 4번의 <b>설정 저장</b>을 눌러야 보드에 남습니다. 손잡이를 기울였을 때 한 서보 축 방향에서 Roll·Pitch가 함께 크게 바뀌면 센서 X·Y축이 서보 축과 맞지 않게 붙은 것입니다.</p></section>
+<section><h2>3. 영점 (기준 자세)</h2><p>센서 Z축이 위를 향하도록 손잡이에 고정합니다. 버튼을 누르면 <b>두 서보가 중앙으로 이동</b>합니다. 스푼이 수평으로 보이도록 손잡이를 잡고 약 2초간 움직이지 마세요.</p><button id="calibrate">약 2초간 정지하여 영점 설정</button><p class="muted">이때의 손잡이 자세가 기준이 됩니다(자동 보정도 이 자세를 기준으로 수평을 맞춥니다). 자이로 편향도 함께 기록합니다. 끝나면 서보 신호는 꺼집니다.<br>움직임이 감지되거나 손잡이 기울기가 45°를 넘으면 영점이 실패하며, 이유가 상태 줄에 표시됩니다.</p></section>
+<section><h2>4. 보정 시작 민감도 · 서보 계수</h2><label for="threshold">반응 임계값: <b id="thresholdValue">0.8°</b></label><input id="threshold" type="range" min="0.2" max="3" step="0.1" value="0.8"><p class="muted">작은 값 = 손잡이가 조금만 기울어도 보정 / 큰 값 = 작은 기울기는 무시<br>임계값만큼의 기울기는 스푼에 남습니다.</p><button data-threshold="2.0">둔감 · 2.0°</button><button data-threshold="0.8">중간 · 0.8°</button><button data-threshold="0.3">민감 · 0.3°</button>
+<label for="scale">서보 각도 계수: <b id="scaleValue">9.0°</b> / 100μs</label><input id="scale" type="range" min="4" max="20" step="0.5" value="9"><p class="muted">펄스 100μs당 스푼이 실제로 도는 각도입니다. 5번 시험에서 맞춥니다.</p>
+<button id="apply">선택한 값 적용</button><button id="save">설정 저장 (자동 보정에 사용)</button><p class="muted">저장하면 임계값·서보 계수·축·방향·영점이 보드에 남아 전원을 껐다 켜도 유지됩니다. 민감도(임계값)는 사용자 앱의 민감도 설정으로도 바뀝니다.</p></section>
+<section><h2>5. 수평 유지 시험</h2><p class="warn">최대 ±150μs 출력 제한, 약 20초 시험입니다. 움직임이 이상하면 즉시 중지하고 전원을 분리하세요.</p>
+<p class="muted">손잡이를 작은 각도로 <b>천천히</b> 기울이며 스푼을 보세요.<br>· 스푼이 손잡이보다 <b>더 크게</b> 같은 방향으로 기울면 → 그 축의 방향(부호)이 반대입니다. 중지 후 ③을 바꾸세요.<br>· 스푼이 손잡이를 <b>조금 따라</b> 기울면 → 서보 계수를 <b>낮추세요</b>.<br>· 스푼이 <b>반대쪽으로 넘어가면</b> → 서보 계수를 <b>높이세요</b>.<br>계수와 임계값은 시험 중에도 바로 적용됩니다.</p>
+<p class="muted">시작 조건: 부팅 후 축·방향 적용 + 영점 완료 + 손잡이가 영점 자세 10° 이내. 손잡이 기울기 60° 또는 영점 대비 변화 30°를 넘으면 자동 정지합니다.</p><label><input id="confirmed" type="checkbox"> 센서 위치와 두 서보의 축·방향을 확인했습니다.</label><button id="control">20초 보정 시험 시작</button><p class="muted">창이 닫히거나 통신이 끊기면 시험을 멈춥니다. 웹 중지는 전원을 차단하지 않으며, 통신·처리 지연이 있을 수 있습니다. 실물 전원 스위치를 손이 닿는 곳에 두세요.</p></section>
+<section><h2>6. 자동 수평 보정</h2><p id="autoState" class="value" style="font-size:20px">—</p><p class="muted" id="autoDetail"></p><button id="autoOn">자동 보정 켜기</button><button id="autoOff" class="soft">자동 보정 끄기</button><p class="muted">켜 두면 전원을 켰을 때 휴대폰 없이 수평 보정이 작동합니다. 1분 동안 움직임이 없으면 서보를 쉬게 하고, 다시 들면 재개합니다. 손잡이를 60° 넘게 기울이거나 영점에서 30° 넘게 벗어나면 멈췄다가 돌아오면 재개합니다. 끄는 진짜 방법은 전원 스위치입니다.</p></section>
+<p class="muted">이 페이지는 연결 시험용입니다. 기존 앱 화면을 변경하거나 환자 맞춤 성능을 입증한 것은 아닙니다.</p></main>
+<script type="module" src="app.js"></script></html>

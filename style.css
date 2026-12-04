@@ -3,6 +3,17 @@
    기준 프레임: iPhone 17 (402 x 874)
    ========================================================= */
 
+/* Pretendard – 앱에 쓰인 글자만 담은 가변 글꼴 (tools/subset_font.py 로 생성, 약 100KB)
+   스푼 보드 Wi-Fi 에는 인터넷이 없어서 CDN 대신 앱 안의 파일을 씀. 라이선스: assets/Pretendard-LICENSE.txt */
+@font-face {
+  font-family: "Pretendard";
+  src: url("assets/fonts/Pretendard-subset.woff2") format("woff2-variations"),
+    url("assets/fonts/Pretendard-subset.woff2") format("woff2");
+  font-weight: 45 930;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   /* 색상 토큰 (피그마에서 추출) */
   --bg: #f7faff;

@@ -7,13 +7,15 @@
    - 주간 리포트 차트 / 공유 시트
    - 설정: 프로필, 기기 관리, 사용하는 손, 자동 기록, 단위, 알림, 내보내기, 개인정보, 도움말
    - 기기 연동용 API: window.Spoon (맨 아래 참고)
+   - 실제 스푼 연결은 device-link.js 가 이 API 로 처리
    ========================================================= */
 (() => {
   'use strict';
 
   /* ---------- 설정값 ---------- */
   const CONFIG = {
-    // 기기 연동 전까지 측정 중 가짜 센서값을 흘려보냄. 기기 연결 후 false 로 바꾸세요.
+    // 측정 중 가짜 센서값 + 리포트 예시 값.
+    // 스푼 기기에 연결되면(device-link.js) 측정값은 자동으로 실제 값을 쓰고, 이 설정은 리포트 예시에만 영향을 줌.
     DEMO_MODE: true,
 
     // 문의 메일 주소 (비워두면 받는 사람 없이 메일 앱이 열림)
@@ -381,7 +383,7 @@
     Timer.reset();
     Timer.start();
     Wave.start();
-    if (CONFIG.DEMO_MODE) startDemo();
+    if (CONFIG.DEMO_MODE && !device.realSensor) startDemo(); // 실제 기기가 연결되면 가짜 값 대신 기기 값 사용
     if (auto) {
       showScreen('meal');
       toast('스푼 움직임이 감지되어 측정을 시작했어요');
@@ -438,11 +440,14 @@
   function summarize() {
     const n = samples.length;
     const avg = (key) => (n ? samples.reduce((a, s) => a + s[key], 0) / n : 0);
+    // 주파수는 뚜렷한 떨림이 잡힌 순간(0 Hz 초과)만 평균
+    const withFreq = samples.filter((s) => s.freq > 0);
+    const avgFreq = withFreq.length ? withFreq.reduce((a, s) => a + s.freq, 0) / withFreq.length : 0;
     return {
       startedAt: (measureStartedAt || new Date()).toISOString(),
       durationSec: Timer.seconds,
       sampleCount: n,
-      avgFrequencyHz: +avg('freq').toFixed(2),
+      avgFrequencyHz: +avgFreq.toFixed(2),
       avgIntensityG: +avg('g').toFixed(3),
       samples: samples.slice(),
     };
@@ -1050,6 +1055,7 @@
             <div class="info-row"><span>배터리</span><b>${device.connected ? Math.round(device.battery) + '%' : '-'}</b></div>
             <div class="info-row"><span>펌웨어</span><b>${esc(device.firmware)}</b></div>
             <div class="info-row"><span>민감도</span><b>${SENS_LABEL[settings.sensitivity]}</b></div>
+            ${device.connected && device.leveling ? `<div class="info-row"><span>수평 보정</span><b>${esc(device.leveling)}</b></div>` : ''}
           </div>`,
         actions: [
           {
