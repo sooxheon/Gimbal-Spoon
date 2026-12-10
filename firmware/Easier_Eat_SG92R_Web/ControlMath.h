@@ -9,6 +9,7 @@
 // cannot wind up or oscillate the way a feedback loop can.
 namespace spoon {
 
+// Defaults for the PC tests. The firmware passes its own limits (degrees -> us) to the functions below.
 constexpr float OUTPUT_LIMIT_US = 150.0f;      // max offset from center pulse [us]
 constexpr float SLEW_LIMIT_US_PER_S = 600.0f;  // max change of the offset [us/s]
 constexpr float DEG2RAD = 0.01745329252f;
@@ -26,14 +27,14 @@ inline float deadzone(float e, float threshold) {
 // deltaDeg: handle angle now minus handle angle at calibration.
 // degPerUs: how far the spoon turns per microsecond of pulse (servo + linkage).
 // Positive result = turn the spoon in the + direction of that axis.
-inline float compensationUs(float deltaDeg, float thresholdDeg, float degPerUs) {
+inline float compensationUs(float deltaDeg, float thresholdDeg, float degPerUs, float limitUs = OUTPUT_LIMIT_US) {
   float q = -deadzone(deltaDeg, thresholdDeg);
-  return clampf(q / degPerUs, -OUTPUT_LIMIT_US, OUTPUT_LIMIT_US);
+  return clampf(q / degPerUs, -limitUs, limitUs);
 }
 
-// Move output toward wanted, at most SLEW_LIMIT_US_PER_S.
-inline float slewTo(float &output, float wanted, float dt) {
-  float step = SLEW_LIMIT_US_PER_S * dt;
+// Move output toward wanted, at most slewUsPerS.
+inline float slewTo(float &output, float wanted, float dt, float slewUsPerS = SLEW_LIMIT_US_PER_S) {
+  float step = slewUsPerS * dt;
   output += clampf(wanted - output, -step, step);
   return output;
 }

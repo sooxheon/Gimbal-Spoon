@@ -14,7 +14,7 @@
 //   - Auto leveling runs only when axis/sign and reference are set (saved setup).
 //   - Pauses (PWM off) while the /test page is open, when put down and still for 60 s,
 //     when the handle is tilted > 60 deg or > 30 deg from the reference, or when the IMU fails.
-//   - Servo offset is limited to +-150 us and 600 us/s.
+//   - Spoon correction is limited to +-75 deg and 180 deg/s (MAX_CORRECTION_DEG, MAX_SPEED_DEG_S).
 //   - /test output modes (servo test, center, 20 s test) still need the page's heartbeat.
 //   - Turning the power switch off is the real "off". Keep it within reach.
 // This is a prototype. It is NOT validated tremor cancellation or a medical device.
@@ -38,23 +38,29 @@
 
 // ===================== Settings you may change =====================
 #define USE_CAPTIVE_PORTAL 1   // 1: phone shows the app right after joining Wi-Fi
-const char *FW_VERSION = "0.5.0";
-const char *AP_SSID = "EasierEat-Test";
-const char *AP_PASS = "spoon2026";   // >= 8 chars. If changed, regenerate the QR codes.
+const char *FW_VERSION = "0.6.0";
+const char *AP_SSID = "Team1_GimbalSpoon";
+const char *AP_PASS = "Team1_2026";   // >= 8 chars. If changed, regenerate the QR codes.
 const char *AP_IP_STR = "192.168.4.1";
 const int BATTERY_PLACEHOLDER_PCT = 82;   // no battery sensing circuit yet: fixed display value
 
+// Pins as wired in the team's circuit (ESP32-C3 SuperMini, USB up: right column 5V G 3.3 4 3 2 1 0,
+// left column 5 6 7 8 9 10 20 21).
 const int PIN_SERVO1 = 4;
-const int PIN_SERVO2 = 5;
-const int PIN_SDA = 6;
-const int PIN_SCL = 7;
-const uint8_t MPU_ADDR = 0x68;       // AD0 -> GND
+const int PIN_SERVO2 = 3;
+// MPU6050 I2C pins: the firmware searches every pair of these free pins until the sensor answers.
+// The circuit uses SDA = GPIO9, SCL = GPIO8 (tried first). Any other free pins also work.
+// Not used: GPIO3/4 (servos), GPIO18/19 (USB).
+const int I2C_FREE_PINS[] = {9, 8, 20, 21, 6, 7, 5, 10, 0, 1, 2};
+const int I2C_FREE_PIN_COUNT = sizeof(I2C_FREE_PINS) / sizeof(I2C_FREE_PINS[0]);
+const uint32_t I2C_HZ = 100000;      // 100 kHz: tolerant of longer wires inside the handle
 
 const int PULSE_CENTER_US = 1500;
-const int PULSE_MIN_US = 1000;       // absolute hard limits for any command
-const int PULSE_MAX_US = 2000;
+const int PULSE_MIN_US = 600;        // absolute hard limits for any command (SG92R about +-80 deg)
+const int PULSE_MAX_US = 2400;       // if a servo buzzes or hits its end stop, narrow these
 const int TEST_OFFSET_US = 60;
-// Offset limit (+-150 us) and speed limit (600 us/s) are in ControlMath.h.
+const float MAX_CORRECTION_DEG = 75.0f;   // largest spoon correction per axis (frame allows ~90 deg)
+const float MAX_SPEED_DEG_S = 180.0f;     // fastest spoon correction speed
 
 const uint32_t SAMPLE_US = 10000;            // 100 Hz sensor / control period
 const uint32_t SERVO_TEST_MS = 4000;
@@ -62,10 +68,10 @@ const uint32_t SESSION_MS = 20000;           // /test 20 s control test
 const uint32_t HEARTBEAT_TIMEOUT_MS = 2500;  // /test output modes
 const uint32_t TEST_PAGE_HOLD_MS = 3000;     // auto leveling paused while /test pings arrive
 const float STALL_LIMIT_S = 0.080f;
-const float ABS_TILT_LIMIT_DEG = 60.0f;      // handle tilt
+const float ABS_TILT_LIMIT_DEG = 85.0f;      // handle tilt (near 90 deg the angles become unreliable)
 const float CAL_TILT_LIMIT_DEG = 45.0f;      // handle tilt allowed at calibration
-const float DELTA_LIMIT_DEG = 30.0f;         // handle change from reference
-const float RESUME_DELTA_DEG = 25.0f;        // auto leveling resumes below this
+const float DELTA_LIMIT_DEG = 80.0f;         // handle change from reference (above MAX_CORRECTION_DEG)
+const float RESUME_DELTA_DEG = 70.0f;        // auto leveling resumes below this
 const float START_DELTA_LIMIT_DEG = 10.0f;   // /test 20 s test must start near the reference
 
 const uint32_t AUTO_BOOT_MS = 1000;          // settle before auto leveling starts
@@ -107,10 +113,15 @@ spoon::TremorMeter tremor;
 // ----- sensor / estimator (angles in the "outer = roll" convention) -----
 bool imuOk = false;
 uint8_t whoAmI = 0;
+int i2cSda = -1, i2cScl = -1;           // I2C pins in use (found at start)
+uint8_t mpuAddr = 0x68;                // 0x68 (AD0 -> GND) or 0x69, found at start
+char imuError[160] = "";                // why the sensor failed (serial monitor and /test page)
 bool estimatorReady = false;
 float rollDeg = 0, pitchDeg = 0;
 float gyroBias[3] = {0, 0, 0};
 float accelMag = 1.0f;
+float accelGain = 1.0f;                // corrects sensors that read e.g. 1.15 g at rest (set at calibration)
+char calMsg[160] = "";
 
 // ----- motion / use -----
 float motionDps = 0;                         // smoothed gyro magnitude
@@ -141,7 +152,8 @@ int level = LV_NEED_SETUP;
 uint32_t levelSinceMs = 0, resumeOkMs = 0;
 
 // ----- timing / status -----
-uint32_t lastSampleUs = 0, lastImuRetryMs = 0;
+uint32_t lastSampleUs = 0, lastImuRetryMs = 0, lastStatusMs = 0, lastPinSearchMs = 0;
+bool pinSearchDone = false;
 float sampleMsAvg = 10.0f;
 const char *lastMsg = "출력 꺼짐";
 
@@ -203,43 +215,123 @@ static void cancelCalibration(const char *reason) {
 
 // ===================== MPU6050 =====================
 static bool mpuWrite(uint8_t reg, uint8_t val) {
-  Wire.beginTransmission(MPU_ADDR);
+  Wire.beginTransmission(mpuAddr);
   Wire.write(reg);
   Wire.write(val);
   return Wire.endTransmission() == 0;
 }
 
 static bool mpuRead(uint8_t reg, uint8_t *buf, int n) {
-  Wire.beginTransmission(MPU_ADDR);
+  Wire.beginTransmission(mpuAddr);
   Wire.write(reg);
   if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom((int)MPU_ADDR, n) != n) return false;
+  if (Wire.requestFrom((int)mpuAddr, n) != n) return false;
   for (int i = 0; i < n; i++) buf[i] = (uint8_t)Wire.read();
   return true;
 }
 
-static bool imuInit() {
-  uint8_t id = 0;
-  if (!mpuRead(0x75, &id, 1)) return false;    // WHO_AM_I (clones may differ from 0x68)
-  whoAmI = id;
-  if (!mpuWrite(0x6B, 0x80)) return false;     // device reset
-  delay(100);
-  bool ok = mpuWrite(0x6B, 0x01)               // wake, PLL with X gyro
-         && mpuWrite(0x19, 9)                  // 1 kHz / (1+9) = 100 Hz
-         && mpuWrite(0x1A, 4)                  // DLPF: accel ~21 Hz, gyro ~20 Hz
-         && mpuWrite(0x1B, 0x08)               // gyro  +-500 dps (65.5 LSB/dps)
-         && mpuWrite(0x1C, 0x08);              // accel +-4 g   (8192 LSB/g)
-  delay(20);
-  return ok;
+static bool i2cPresent(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  return Wire.endTransmission() == 0;
+}
+
+static bool tryI2cPins(int sda, int scl) {
+  if (i2cSda >= 0) Wire.end();
+  Wire.begin(sda, scl, I2C_HZ);
+  Wire.setTimeOut(10);
+  i2cSda = sda;
+  i2cScl = scl;
+  return i2cPresent(0x68) || i2cPresent(0x69);
+}
+
+// Find the pins the sensor is wired to (every pair of free pins, circuit pins first).
+// Returns true when a device answers at 0x68 or 0x69.
+static bool findI2cPins() {
+  pinSearchDone = true;
+  lastPinSearchMs = millis();
+  for (int i = 0; i < I2C_FREE_PIN_COUNT; i++)
+    for (int j = 0; j < I2C_FREE_PIN_COUNT; j++)
+      if (i != j && tryI2cPins(I2C_FREE_PINS[i], I2C_FREE_PINS[j])) return true;
+  tryI2cPins(I2C_FREE_PINS[0], I2C_FREE_PINS[1]);   // back to the circuit's pins
+  return false;
+}
+
+static void i2cScan() {
+  Serial.print("I2C devices:");
+  int found = 0;
+  for (uint8_t a = 1; a < 127; a++) {
+    if (i2cPresent(a)) { Serial.printf(" 0x%02X", a); found++; }
+  }
+  Serial.println(found ? "" : " none");
 }
 
 static bool imuRead(ImuSample &m) {
   uint8_t b[14];
   if (!mpuRead(0x3B, b, 14)) return false;
   auto w = [&](int i) { return (int16_t)((b[i] << 8) | b[i + 1]); };
-  m.ax = w(0) / 8192.0f;  m.ay = w(2) / 8192.0f;  m.az = w(4) / 8192.0f;
+  m.ax = w(0) / 8192.0f * accelGain;  m.ay = w(2) / 8192.0f * accelGain;  m.az = w(4) / 8192.0f * accelGain;
   m.gx = w(8) / 65.5f;    m.gy = w(10) / 65.5f;   m.gz = w(12) / 65.5f;
   return true;
+}
+
+static bool knownImuId(uint8_t id) {
+  // MPU6050 0x68, MPU6500 0x70, MPU9250 0x71, MPU9255 0x73, common clones 0x72 0x98 0x19 0x12
+  const uint8_t ids[] = {0x68, 0x70, 0x71, 0x72, 0x73, 0x98, 0x19, 0x12};
+  for (uint8_t k : ids) if (id == k) return true;
+  return false;
+}
+
+static bool imuFail(const char *why) {
+  snprintf(imuError, sizeof imuError, "%s", why);
+  return false;
+}
+
+// Each step reports what failed (serial monitor and /test page), so wiring problems are easy to find.
+static bool imuInit() {
+  bool here = i2cSda >= 0 && (i2cPresent(0x68) || i2cPresent(0x69));
+  // A full pin search takes about 0.5 s, so repeat it only every 10 s.
+  if (!here && (!pinSearchDone || (uint32_t)(millis() - lastPinSearchMs) >= 10000)) here = findI2cPins();
+  if (!here) return imuFail("I2C 응답 없음 (모든 핀 조합 확인): 센서 SDA·SCL 선과 보드 납땜, 센서 LED 확인");
+  mpuAddr = i2cPresent(0x68) ? 0x68 : 0x69;
+  uint8_t id = 0;
+  if (!mpuRead(0x75, &id, 1)) return imuFail("WHO_AM_I 읽기 실패: 선 접촉 확인");
+  whoAmI = id;
+  mpuWrite(0x6B, 0x80);                        // device reset (some chips do not acknowledge this write)
+  delay(100);
+  bool woke = false;
+  for (int i = 0; i < 3 && !woke; i++) { woke = mpuWrite(0x6B, 0x01); if (!woke) delay(10); }  // wake, PLL
+  if (!woke) return imuFail("센서 깨우기 실패: 선 접촉·전원 확인");
+  delay(10);
+  const uint8_t cfg[4][2] = {{0x19, 9},       // 1 kHz / (1+9) = 100 Hz
+                             {0x1A, 4},       // DLPF: accel ~21 Hz, gyro ~20 Hz
+                             {0x1B, 0x08},    // gyro  +-500 dps (65.5 LSB/dps)
+                             {0x1C, 0x08}};   // accel +-4 g   (8192 LSB/g)
+  for (int i = 0; i < 4; i++) {
+    uint8_t back = 0xFF;
+    if (!mpuWrite(cfg[i][0], cfg[i][1]) || !mpuRead(cfg[i][0], &back, 1) || back != cfg[i][1]) {
+      char why[160];
+      snprintf(why, sizeof why, "설정 확인 실패 (레지스터 0x%02X): 선 접촉 또는 센서 종류 확인", cfg[i][0]);
+      return imuFail(why);
+    }
+  }
+  delay(30);
+  ImuSample m;
+  if (!imuRead(m)) return imuFail("측정값 읽기 실패: 선 접촉 확인");
+  float a = sqrtf(m.ax * m.ax + m.ay * m.ay + m.az * m.az);
+  if (a < 0.5f || a > 1.5f) {
+    char why[160];
+    snprintf(why, sizeof why, "가속도 %.2fg (정상 약 1g): 센서 종류·전원 확인", a);
+    return imuFail(why);
+  }
+  imuError[0] = '\0';
+  return true;
+}
+
+static void logImu(const char *when) {
+  Serial.printf("[IMU] %s: %s, SDA GPIO%d SCL GPIO%d, address 0x%02X, WHO_AM_I 0x%02X%s%s\n", when, imuOk ? "OK" : "NOT READY",
+                i2cSda, i2cScl, mpuAddr, whoAmI,
+                (whoAmI && !knownImuId(whoAmI)) ? " (not a usual MPU6050 ID - check the chip)" : "",
+                imuOk ? "" : (String(" -> ") + imuError).c_str());
 }
 
 // ===================== Settings storage =====================
@@ -264,6 +356,8 @@ static void loadAll() {
     if (isfinite(n) && n > 0.5f && n < 1.5f) {
       for (int i = 0; i < 3; i++) refGravity[i] = g[i] / n;
       gyroBias[0] = prefs.getFloat("bx", 0); gyroBias[1] = prefs.getFloat("by", 0); gyroBias[2] = prefs.getFloat("bz", 0);
+      float ag = prefs.getFloat("ag", 1.0f);
+      accelGain = (isfinite(ag) && ag > 0.6f && ag < 1.6f) ? ag : 1.0f;
       calibrated = true;
     }
   }
@@ -299,19 +393,23 @@ static void finishCalibration() {
   float r, p;
   spoon::tiltAngles(mean[0], mean[1], mean[2], true, r, p);
 
-  if (maxStd > CAL_GYRO_STD_LIMIT_DPS) { lastMsg = "영점 실패: 움직임이 감지되었습니다. 2초간 정지 후 다시 시도하세요."; return; }
-  if (amag < 0.9f || amag > 1.1f) { lastMsg = "영점 실패: 가속도 크기 이상. 센서 고정·배선을 확인하세요."; return; }
-  if (fabsf(r) > CAL_TILT_LIMIT_DEG || fabsf(p) > CAL_TILT_LIMIT_DEG) {
-    lastMsg = "영점 실패: 손잡이 기울기 45° 초과. 센서 Z축이 위를 향하는지 확인하세요.";
-    return;
+  if (maxStd > CAL_GYRO_STD_LIMIT_DPS) {
+    snprintf(calMsg, sizeof calMsg, "영점 실패: 움직임이 감지되었습니다 (흔들림 %.1f°/s). 2초간 정지 후 다시 시도하세요.", maxStd);
+  } else if (amag < 0.7f || amag > 1.3f) {
+    snprintf(calMsg, sizeof calMsg, "영점 실패: 가속도 %.2fg (정상 약 1g). 센서 고정·전원을 확인하세요.", amag);
+  } else if (fabsf(r) > CAL_TILT_LIMIT_DEG || fabsf(p) > CAL_TILT_LIMIT_DEG) {
+    snprintf(calMsg, sizeof calMsg, "영점 실패: 손잡이 기울기 45° 초과 (Roll %.0f°, Pitch %.0f°). 센서를 평평하게 붙이세요.", r, p);
+  } else {
+    gyroBias[0] = mean[3]; gyroBias[1] = mean[4]; gyroBias[2] = mean[5];
+    for (int i = 0; i < 3; i++) refGravity[i] = mean[i] / amag;
+    accelGain /= amag;                         // this sensor now reads 1 g at rest
+    rollDeg = r; pitchDeg = p;
+    estimatorReady = true;
+    calibrated = true;
+    snprintf(calMsg, sizeof calMsg, "영점 설정 완료 (가속도 %.2fg → 1g 보정) · 저장하면 자동 보정에 사용됩니다", amag);
   }
-  gyroBias[0] = mean[3]; gyroBias[1] = mean[4]; gyroBias[2] = mean[5];
-  for (int i = 0; i < 3; i++) refGravity[i] = mean[i] / amag;
-  rollDeg = r; pitchDeg = p;
-  estimatorReady = true;
-  calibrated = true;
-  lastMsg = "영점 설정 완료 · 저장하면 자동 보정에 사용됩니다";
-  Serial.printf("[CAL] handle roll %.2f pitch %.2f, gyro std %.2f dps\n", r, p, maxStd);
+  lastMsg = calMsg;
+  Serial.printf("[CAL] %s | roll %.1f pitch %.1f, gyro std %.2f dps, accel %.2f g\n", calMsg, r, p, maxStd, amag);
 }
 
 // ===================== Sensor update =====================
@@ -388,10 +486,14 @@ static int controlStep(float dt) {
   if (absMax > ABS_TILT_LIMIT_DEG) return CTL_TILT;
   if (fabsf(delta[0]) > DELTA_LIMIT_DEG || fabsf(delta[1]) > DELTA_LIMIT_DEG) return CTL_DELTA;
   float degPerUs = scale / 100.0f;
+  // Degree limits -> pulse limits for this servo scale, never beyond the pulse range.
+  int pulseRoom = (PULSE_CENTER_US - PULSE_MIN_US < PULSE_MAX_US - PULSE_CENTER_US) ? PULSE_CENTER_US - PULSE_MIN_US : PULSE_MAX_US - PULSE_CENTER_US;
+  float limitUs = fminf(MAX_CORRECTION_DEG / degPerUs, (float)pulseRoom);
+  float slewUs = MAX_SPEED_DEG_S / degPerUs;
   for (int s = 1; s <= 2; s++) {
     int sign = (s == 1) ? sign1 : sign2;
-    float wanted = sign * spoon::compensationUs(delta[axisOfServo(s)], threshold, degPerUs);
-    spoon::slewTo(outUs[s - 1], wanted, dt);
+    float wanted = sign * spoon::compensationUs(delta[axisOfServo(s)], threshold, degPerUs, limitUs);
+    spoon::slewTo(outUs[s - 1], wanted, dt, slewUs);
   }
   writeServo(PIN_SERVO1, pulse1, PULSE_CENTER_US + (int)lroundf(outUs[0]));
   writeServo(PIN_SERVO2, pulse2, PULSE_CENTER_US + (int)lroundf(outUs[1]));
@@ -467,8 +569,8 @@ static void updateTestOutputs(uint32_t nowMs, float dt, bool stalled) {
       if (stalled) { stopOutput("제어 주기 지연(80ms 초과)으로 정지"); break; }
       if (!imuOk || !estimatorReady) { stopOutput("센서 오류로 정지"); break; }
       int r = controlStep(dt);
-      if (r == CTL_TILT) stopOutput("손잡이 기울기 60° 초과로 정지");
-      else if (r == CTL_DELTA) stopOutput("영점 대비 손잡이 변화 30° 초과로 정지");
+      if (r == CTL_TILT) stopOutput("손잡이 기울기 85° 초과로 정지");
+      else if (r == CTL_DELTA) stopOutput("영점 대비 손잡이 변화 80° 초과로 정지");
       break;
     }
     default:
@@ -499,7 +601,7 @@ static void sendState() {
   if (calibrated) referenceAngles(rr, rp);
   char json[1200];
   snprintf(json, sizeof json,
-           "{\"fw\":\"%s\",\"imu\":%s,\"whoami\":%u,\"status\":\"%s\",\"mode\":%d,\"remainingMs\":%lu,"
+           "{\"fw\":\"%s\",\"imu\":%s,\"imuError\":\"%s\",\"whoami\":%u,\"status\":\"%s\",\"mode\":%d,\"remainingMs\":%lu,"
            "\"roll\":%.2f,\"pitch\":%.2f,\"refRoll\":%.2f,\"refPitch\":%.2f,\"dRoll\":%.2f,\"dPitch\":%.2f,"
            "\"calibrated\":%s,\"calibrating\":%s,\"threshold\":%.1f,\"savedThreshold\":%.1f,"
            "\"scale\":%.1f,\"savedScale\":%.1f,\"sampleMs\":%.1f,\"p1\":%d,\"p2\":%d,"
@@ -507,7 +609,7 @@ static void sendState() {
            "\"autoLevel\":%s,\"setupSaved\":%s,\"level\":%d,\"levelText\":\"%s\","
            "\"inUse\":%s,\"motion\":%.1f,\"tremorHz\":%.2f,\"tremorG\":%.3f,"
            "\"battery\":%d,\"batteryMeasured\":false}",
-           FW_VERSION, imuOk ? "true" : "false", whoAmI, status, mode, (unsigned long)remaining,
+           FW_VERSION, imuOk ? "true" : "false", imuError, whoAmI, status, mode, (unsigned long)remaining,
            finiteOr0(hr), finiteOr0(hp), rr, rp,
            calibrated ? finiteOr0(hr - rr) : 0.0f, calibrated ? finiteOr0(hp - rp) : 0.0f,
            calibrated ? "true" : "false", calibrating ? "true" : "false", threshold, savedThreshold,
@@ -606,6 +708,7 @@ static void handleSave() {
   if (calibrated) {
     prefs.putFloat("refx", refGravity[0]); prefs.putFloat("refy", refGravity[1]); prefs.putFloat("refz", refGravity[2]);
     prefs.putFloat("bx", gyroBias[0]); prefs.putFloat("by", gyroBias[1]); prefs.putFloat("bz", gyroBias[2]);
+    prefs.putFloat("ag", accelGain);
     prefs.putBool("cal", true);
   }
   setupSaved = mechanicsSet && calibrated;
@@ -702,9 +805,23 @@ static void handleNotFound() {
   if (!serveFile(uri)) sendError(404, "Not found");
 }
 
+// One status line every 3 s on the serial monitor (115200).
+static void printStatus() {
+  if (imuOk) {
+    float hr, hp;
+    handleAngles(hr, hp);
+    Serial.printf("[STATUS] IMU OK (SDA GPIO%d SCL GPIO%d%s) | handle roll %.1f pitch %.1f | accel %.2f g | calibrated %s | auto leveling: %s | servo %d %d us | tremor %.1f Hz %.3f g%s\n",
+                  i2cSda, i2cScl, (i2cSda == 9 && i2cScl == 8) ? "" : ", not the circuit's 9/8 - fine", hr, hp, accelMag, calibrated ? "yes" : "no", LEVEL_TEXT[level], pulse1, pulse2, tremor.hz(), tremor.g(), inUse ? " | in use" : "");
+  } else {
+    Serial.printf("[STATUS] IMU NOT READY (SDA GPIO%d SCL GPIO%d): %s | ", i2cSda, i2cScl, imuError[0] ? imuError : "-");
+    i2cScan();
+  }
+}
+
 // ===================== Setup / loop =====================
 void setup() {
   Serial.begin(115200);
+  for (uint32_t t0 = millis(); !Serial && millis() - t0 < 2000;) delay(10);   // let the serial monitor reconnect
 
   // Output OFF before anything else.
   ledcAttach(PIN_SERVO1, LEDC_FREQ, LEDC_BITS);
@@ -715,9 +832,9 @@ void setup() {
   loadAll();
   tremor.begin();
 
-  Wire.begin(PIN_SDA, PIN_SCL, (uint32_t)400000);
-  Wire.setTimeOut(10);
   imuOk = imuInit();
+  i2cScan();
+  logImu("start");
 
   WiFi.mode(WIFI_AP);
   WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
@@ -746,9 +863,10 @@ void setup() {
             : setupSaved ? "저장된 설정으로 자동 수평 보정을 시작합니다"
                          : "설정 필요 · /test 페이지에서 축·방향 적용, 영점, 저장을 해주세요";
   Serial.printf("\nEasier Eat firmware %s (sensor on handle)\nWi-Fi: %s / %s\nApp: http://%s  Setup: http://%s/test\n"
-                "IMU: %s (WHO_AM_I 0x%02X)\nSaved setup: %s, auto leveling: %s\nThreshold %.1f deg, scale %.1f deg/100us\n",
-                FW_VERSION, AP_SSID, AP_PASS, AP_IP_STR, AP_IP_STR, imuOk ? "OK" : "NOT FOUND", whoAmI,
+                "Saved setup: %s, auto leveling: %s\nThreshold %.1f deg, scale %.1f deg/100us\n",
+                FW_VERSION, AP_SSID, AP_PASS, AP_IP_STR, AP_IP_STR,
                 setupSaved ? "yes" : "no", autoLevel ? "on" : "off", threshold, scale);
+  logImu("start");
 }
 
 void loop() {
@@ -762,10 +880,15 @@ void loop() {
   if (calibrating && (uint32_t)(nowMs - lastPingMs) > HEARTBEAT_TIMEOUT_MS) cancelCalibration("웹 연결 끊김으로 영점 설정 취소");
   if (!imuOk && mode == MODE_OFF && !calibrating && (uint32_t)(nowMs - lastImuRetryMs) > 2000) {
     lastImuRetryMs = nowMs;
+    char before[160];
+    snprintf(before, sizeof before, "%s", imuError);
     imuOk = imuInit();
     estimatorReady = false;
-    if (imuOk) { lastMsg = "센서 다시 연결됨"; tremor.reset(); }
+    if (imuOk) { lastMsg = "센서 다시 연결됨"; tremor.reset(); logImu("connected"); }
+    else if (strcmp(before, imuError) != 0) logImu("retry");   // print only when the reason changes
   }
+
+  if ((uint32_t)(nowMs - lastStatusMs) >= 3000) { lastStatusMs = nowMs; printStatus(); }
 
   uint32_t nowUs = micros();
   uint32_t elapsedUs = nowUs - lastSampleUs;

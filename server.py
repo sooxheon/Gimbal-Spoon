@@ -2,7 +2,7 @@
 
     python server.py                 then open http://127.0.0.1:8000  (team app)
                                                http://127.0.0.1:8000/test/  (setup page)
-Laptop must be on the spoon's Wi-Fi (EasierEat-Test). No pip packages; Python >= 3.9.
+Laptop must be on the spoon's Wi-Fi (Team1_GimbalSpoon). No pip packages; Python >= 3.9.
 Edits to web files show after a browser refresh. The board itself serves the same files
 after `python tools/build_web_files.py` and a firmware upload.
 """
@@ -143,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
             except HTTPError as e:
                 self.reply(e.code, e.read(65536), e.headers.get('Content-Type', 'text/plain'))
             except (URLError, OSError, http.client.HTTPException):
-                self.reply(502, 'ESP32 연결 실패: EasierEat-Test Wi-Fi 연결과 보드 전원을 확인하세요.')
+                self.reply(502, 'ESP32 연결 실패: Team1_GimbalSpoon Wi-Fi 연결과 보드 전원을 확인하세요.')
         finally:
             self.server.device_lock.release()
 

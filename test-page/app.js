@@ -40,8 +40,19 @@ document.querySelectorAll('[data-mode]').forEach(b => {
   b.onclick = () => action('/api/mode', {mode: b.dataset.mode});
 });
 
-$('calibrate').onclick = () =>
-  action('/api/calibrate', {}, '영점 설정 중: 스푼이 수평으로 보이게 손잡이를 잡고 약 2초간 움직이지 마세요.');
+// After 2 s the board reports the result; show it in the notice too.
+$('calibrate').onclick = async () => {
+  const ok = await action('/api/calibrate', {}, '영점 설정 중: 스푼이 수평으로 보이게 손잡이를 잡고 약 2초간 움직이지 마세요.');
+  if (!ok) return;
+  for (let i = 0; i < 25; i++) {
+    await new Promise(r => setTimeout(r, 300));
+    try {
+      const s = await (await request('/api/ping', {})).json();
+      if (!s.calibrating) { show(s); notice(s.status); return; }
+    } catch (e) { /* keep waiting */ }
+  }
+  notice('영점 결과를 받지 못했습니다. 1번 칸 상태 줄을 확인하세요.');
+};
 
 $('mechanics').onclick = async () => {
   $('confirmed').checked = false;
@@ -74,7 +85,7 @@ $('control').onclick = () => {
 };
 
 function show(s) {
-  $('status').textContent = (s.imu ? '센서 연결됨 · ' : '센서 연결 실패 · ') + s.status;
+  $('status').textContent = (s.imu ? '센서 연결됨 · ' : `센서 연결 실패 (${s.imuError || '원인 확인 중'}) · `) + s.status;
   const d = v => (v >= 0 ? '+' : '') + v.toFixed(1) + '°';
   $('roll').textContent = s.roll.toFixed(1) + '°' + (s.calibrated ? ` (영점 대비 ${d(s.dRoll)})` : '');
   $('pitch').textContent = s.pitch.toFixed(1) + '°' + (s.calibrated ? ` (영점 대비 ${d(s.dPitch)})` : '');
@@ -128,7 +139,7 @@ async function poll() {
       if (samples.length > 100) samples.shift();
       draw();
     } catch (e) {
-      $('status').textContent = '연결 끊김: EasierEat-Test Wi-Fi를 확인하세요.';
+      $('status').textContent = '연결 끊김: Team1_GimbalSpoon Wi-Fi를 확인하세요.';
     }
   }
   setTimeout(poll, 400);

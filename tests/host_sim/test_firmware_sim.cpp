@@ -99,7 +99,7 @@ void hold(double r = 0, double p = 0) {
   prevHandle = plant.handle(); run(1.0);
 }
 void reboot() {  // fresh RAM, same flash
-  mechanicsSet = calibrated = calibrating = false; mode = MODE_OFF; testPingSeen = false;
+  mechanicsSet = calibrated = calibrating = false; mode = MODE_OFF; testPingSeen = false; pinSearchDone = false; i2cSda = i2cScl = -1; accelGain = 1.0f;
   estimatorReady = false; inUse = false; stillMs = busyMs = 0; motionDps = 0;
   gyroBias[0] = gyroBias[1] = gyroBias[2] = 0; g_ledcDuty.clear(); plant.servoOff[0] = plant.servoOff[1] = 0;
   setup();
@@ -115,7 +115,9 @@ int main() {
 
   // --- boot without saved setup ---
   check(!pwmOn() && js("level") == "1" && js("levelText") == "설정 필요", "fresh board: no pulses, auto leveling waits for setup");
-  check(WiFi.maxClients == 1 && js("battery") == "82" && js("fw") == "0.5.0", "1 Wi-Fi client, placeholder battery 82, fw 0.5.0");
+  check(WiFi.maxClients == 1 && js("battery") == "82" && js("fw") == "0.6.0", "1 Wi-Fi client, placeholder battery 82, fw 0.6.0");
+  check(js("imu") == "true" && Wire.sda == 9 && Wire.scl == 8, "sensor found on the circuit's pins (SDA GPIO9, SCL GPIO8)");
+  check(PIN_SERVO1 == 4 && PIN_SERVO2 == 3, "servo pins match the circuit (GPIO4, GPIO3)");
 
   // --- web files ---
   auto app = get("/");
@@ -168,11 +170,22 @@ int main() {
   run(1.0, [](double t) { plant.hRoll = 8 - 10 * fmin(t, 0.5); });   // lifted: ~10 deg/s
   check(js("level") == "5" && pwmOn(), "picked up -> leveling again");
 
-  // --- suspend at large tilt, resume when back ---
+  // --- large and fast corrections (up to about 75 deg, 180 deg/s) ---
   hold(0, 0);
-  run(1.0, [](double t) { plant.hRoll = 35 * fmin(t / 0.5, 1.0); });
-  check(js("level") == "7" && !pwmOn(), "35 deg from reference -> paused (멈춤)");
-  run(2.0, [](double t) { plant.hRoll = 35 - 30 * fmin(t / 0.5, 1.0); });
+  run(4.0, [](double t) { plant.hRoll = 60 * fmin(t / 2.0, 1.0); });
+  snprintf(msg, sizeof msg, "handle tilted 60 deg sideways -> spoon tilt %.2f deg", plant.spoonTilt());
+  check(js("level") == "5" && plant.spoonTilt() < 1.5, msg);
+  run(4.0, [](double t) { plant.hRoll = 60 - 60 * fmin(t / 2.0, 1.0); plant.hPitch = -50 * fmin(t / 2.0, 1.0); });
+  snprintf(msg, sizeof msg, "handle tilted 50 deg forward -> spoon tilt %.2f deg", plant.spoonTilt());
+  check(js("level") == "5" && plant.spoonTilt() < 1.5, msg);
+  hold(0, 0);
+  double peak = 0;
+  run(1.5, [&](double t) { plant.hRoll = 30 * fmin(t / 0.3, 1.0); if (t > 0.05) peak = fmax(peak, plant.spoonTilt()); });
+  snprintf(msg, sizeof msg, "fast 30 deg tilt in 0.3 s (100 deg/s): spoon peak %.1f deg, settles to %.2f deg", peak, plant.spoonTilt());
+  check(peak < 10.0 && plant.spoonTilt() < 1.5, msg);   // brief lag mostly from the servo itself (60 ms model)
+  run(2.0, [](double t) { plant.hRoll = 30 + 60 * fmin(t / 0.5, 1.0); });
+  check(js("level") == "7" && !pwmOn(), "90 deg -> paused (멈춤)");
+  run(2.0, [](double t) { plant.hRoll = 90 - 80 * fmin(t / 0.5, 1.0); });
   check(js("level") == "5" && pwmOn(), "back near reference -> resumes");
 
   // --- tremor measurement and 'in use' ---
@@ -182,7 +195,7 @@ int main() {
   run(4.0);
   snprintf(msg, sizeof msg, "5 Hz hand tremor -> %.2f Hz, %.3f g, inUse %s", jf("tremorHz"), jf("tremorG"), js("inUse").c_str());
   check(fabsf(jf("tremorHz") - 5.0f) < 0.3f && jf("tremorG") > 0.05f && js("inUse") == "true", msg);
-  double peak = 0;
+  peak = 0;
   run(2.0, [&](double) { peak = fmax(peak, plant.spoonTilt()); });
   snprintf(msg, sizeof msg, "while trembling (0.4 deg handle wobble) spoon stays within %.2f deg", peak);
   check(peak < 1.0, msg);
@@ -221,6 +234,35 @@ int main() {
   check(js("level") == "2" && !pwmOn(), "sensor lost -> pulses off (센서 확인 필요)");
   g_mpu.present = true; run(4.0);
   check(js("imu") == "true" && js("level") == "5", "sensor back -> auto leveling resumes");
+
+  // --- sensor wiring variants and diagnostics ---
+  g_mpu.wiredSda = 8; g_mpu.wiredScl = 9; reboot(); run(0.5);
+  check(js("imu") == "true" && Wire.sda == 8 && Wire.scl == 9, "SDA/SCL wires swapped -> still found");
+  g_mpu.wiredSda = 20; g_mpu.wiredScl = 21; reboot(); run(0.5);
+  check(js("imu") == "true" && Wire.sda == 20 && Wire.scl == 21, "sensor soldered to GPIO20/21 -> found by pin search");
+  g_mpu.wiredSda = 9; g_mpu.wiredScl = 8; g_mpu.who = 0x31; reboot(); run(0.5);
+  check(js("imu") == "true", "unusual WHO_AM_I (0x31) but valid data -> sensor accepted");
+  g_mpu.who = 0x68; g_mpu.present = false; reboot(); run(0.5);
+  check(js("imu") == "false" && st_find(js("imuError"), "I2C 응답 없음"), "no sensor -> reason shown: " + js("imuError"));
+  g_mpu.present = true; run(11.0);
+  check(js("imu") == "true", "sensor plugged in later -> found automatically (search every 10 s)");
+  post("/api/settings", {{"threshold", "0.3"}, {"persist", "1"}});
+
+  // --- a sensor that reads 1.15 g at rest (common on clone chips) ---
+  g_mpu.accelScale = 1.15f; g_prefs.erase("cal"); reboot();
+  testPagePing = true; post("/api/mechanics", RIGHT); hold(0, 0);
+  post("/api/calibrate"); run(2.5);
+  check(js("calibrated") == "true" && st_find(js("status"), "1.15g"), "accel 1.15 g at rest -> calibrated and corrected: " + js("status"));
+  run(1.0);
+  check(fabsf(accelMag - 1.0f) < 0.02f, "after calibration the sensor reads 1 g");
+  post("/api/save"); testPagePing = false; run(4.5);
+  check(js("level") == "5", "auto leveling works with the corrected sensor");
+  reboot(); run(2.0);
+  check(fabsf(accelGain - 1.0f / 1.15f) < 0.01f && js("level") == "5", "correction is saved and used after reboot");
+  run(61.0);
+  check(js("level") == "6", "still detection works (rests after 60 s)");
+  g_mpu.accelScale = 1.0f; g_prefs.erase("cal"); reboot();
+  testPagePing = true; post("/api/mechanics", RIGHT); hold(0, 0); post("/api/calibrate"); run(2.5); post("/api/save"); testPagePing = false; run(4.5);
 
   // --- reboot keeps app sensitivity ---
   reboot(); run(0.5);

@@ -22,7 +22,7 @@ export async function deviceRequest(path, data, signal) {
       ...options, cache: 'no-store', signal: signal || timeoutSignal(2200)
     });
   } catch (e) {
-    throw new Error('보드 응답 없음: EasierEat-Test Wi-Fi 연결과 보드 전원을 확인하세요.');
+    throw new Error('보드 응답 없음: Team1_GimbalSpoon Wi-Fi 연결과 보드 전원을 확인하세요.');
   }
   if (!response.ok) throw new Error(await response.text());
   return response;

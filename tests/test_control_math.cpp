@@ -28,6 +28,14 @@ int main() {
   CHECK(compensationUs(40.0f, 0.8f, 0.09f) == -OUTPUT_LIMIT_US, "large change clamps to -150 us");
   CHECK(compensationUs(-40.0f, 0.8f, 0.09f) == OUTPUT_LIMIT_US, "large negative change clamps to +150 us");
 
+  // Firmware limits passed in: +-75 deg at 9 deg/100us = +-833 us, 180 deg/s = 2000 us/s
+  CHECK(std::fabs(compensationUs(-90.0f, 0.0f, 0.09f, 833.3f) - 833.3f) < 0.1f, "custom limit: 90 deg request clamps to 833 us (75 deg)");
+  {
+    float o = 0, prev = 0, maxStep = 0;
+    for (int k = 0; k < 100; k++) { slewTo(o, 800.0f, 0.01f, 2000.0f); maxStep = std::fmax(maxStep, o - prev); prev = o; }
+    CHECK(maxStep <= 20.0f + 1e-3f && std::fabs(o - 800.0f) < 1e-3f, "custom slew 2000 us/s reaches 800 us in 0.4 s");
+  }
+
   // Slew limit
   {
     float o = 0, maxStep = 0, prev = 0;

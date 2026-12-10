@@ -23,14 +23,16 @@
 ## 1. 보드에 올리기 (Arduino IDE)
 1. `firmware/Easier_Eat_SG92R_Web/Easier_Eat_SG92R_Web.ino`를 연다. `ControlMath.h`, `Tremor.h`, `WebFiles.h`가 탭으로 함께 보여야 한다.
 2. 보드 매니저: `esp32 by Espressif Systems` 3.x. 보드 **ESP32C3 Dev Module**, USB CDC On Boot **Enabled**.
-3. ✓(검증) → 업로드. 시리얼 모니터 115200에서 `IMU: OK`를 확인한다.
+3. ✓(검증) → 업로드. 시리얼 모니터 115200에서 RESET 후 `[IMU] start: OK, SDA GPIO9 SCL GPIO8`을 확인한다.
+   배선: 서보 1 → GPIO4, 서보 2 → GPIO3, 센서 SDA → GPIO9, SCL → GPIO8, VCC → 3.3, GND → G.
+   **USB를 꽂을 때는 전원 스위치를 끈다**(승압 5V가 보드 5V 핀에 연결된 회로라 두 전원이 합쳐지지 않게).
 4. `Sketch too big`이 나오면: Tools → Partition Scheme → **Huge APP (3MB No OTA/1MB SPIFFS)** 후 다시 업로드.
 
 외부 라이브러리 설치는 필요 없다. 배선·전원은 `HARDWARE_GUIDE_KO.md` 참고.
 
 ## 2. 처음 한 번: 기기 점검 (팀원)
 조립을 마친 뒤 한 번, 분해·재조립했을 때만 한다.
-1. 휴대폰을 Wi-Fi `EasierEat-Test`(비밀번호 `spoon2026`)에 연결하고 **http://192.168.4.1/test** 를 연다.
+1. 휴대폰을 Wi-Fi `Team1_GimbalSpoon`(비밀번호 `Team1_2026`)에 연결하고 **http://192.168.4.1/test** 를 연다.
 2. 페이지 순서대로: 서보 시험 → 두 서보 중앙에서 조립 → 축·바깥 축·방향 선택 후 적용 → 영점 → 20초 보정 시험으로 방향·서보 계수 확인.
 3. **설정 저장 (자동 보정에 사용)** 을 누른다.
 4. 점검 페이지를 닫으면 약 3초 뒤 자동 수평 보정이 시작된다. (점검 페이지가 열려 있는 동안은 일시정지)
@@ -38,14 +40,14 @@
 ## 3. 평소 사용 · 데모
 - **전원을 켜면** 약 1초 뒤 수평 보정이 작동한다. 휴대폰이 없어도 된다.
 - 1분 동안 움직임이 없으면 서보가 쉬고, 다시 들면 바로 재개한다.
-- 크게 기울이면(60° 초과, 기준에서 30° 초과) 잠시 멈췄다가 돌아오면 재개한다.
-- **앱 보기:** 휴대폰을 `EasierEat-Test`에 연결하면 앱이 자동으로 뜬다. 안 뜨면 QR(`demo_qr/02_open_spoon.png`) 또는 http://192.168.4.1
+- 스푼은 축마다 최대 약 ±75°, 초당 약 180°까지 보정한다. 그보다 크게 기울이면(손잡이 85° 초과, 기준에서 80° 초과) 잠시 멈췄다가 돌아오면 재개한다.
+- **앱 보기:** 휴대폰을 `Team1_GimbalSpoon`에 연결하면 앱이 자동으로 뜬다. 안 뜨면 QR(`demo_qr/02_open_spoon.png`) 또는 http://192.168.4.1
 - **식사 자동 기록:** 앱이 열려 있을 때 스푼을 들고 움직이면 측정이 자동으로 시작된다. 기록은 휴대폰에 저장된다. 시연 중에는 휴대폰 화면이 꺼지지 않게 한다.
 - Wi-Fi 연결 기기는 1대로 제한된다. 노트북이 연결되어 있으면 휴대폰은 연결되지 않는다.
 - 끄는 방법은 전원 스위치다.
 
 ## 4. 앱 화면을 고칠 때 (VS Code)
-1. 노트북을 `EasierEat-Test` Wi-Fi에 연결하고, VS Code 터미널에서 `python server.py`
+1. 노트북을 `Team1_GimbalSpoon` Wi-Fi에 연결하고, VS Code 터미널에서 `python server.py`
 2. 브라우저 **http://127.0.0.1:8000** (앱), **http://127.0.0.1:8000/test/** (점검 페이지). 고친 뒤 새로고침하면 바로 보인다.
 3. 보드에 반영하려면:
    ```powershell

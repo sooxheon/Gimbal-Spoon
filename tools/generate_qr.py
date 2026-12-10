@@ -1,10 +1,21 @@
-# Optional regeneration: python -m pip install "qrcode[pil]"
+"""Make the two demo QR codes in demo_qr/ (no pip install needed).
+
+    python tools/generate_qr.py
+Change SSID / PASSWORD here if you change AP_SSID / AP_PASS in the firmware.
+"""
+import sys
 from pathlib import Path
-import qrcode
-root=Path(__file__).resolve().parents[1]
-out=root/'demo_qr';out.mkdir(exist_ok=True)
-for name,payload in [('01_join_wifi.png','WIFI:T:WPA;S:EasierEat-Test;P:spoon2026;;'),
-                     ('02_open_spoon.png','http://192.168.4.1')]:
-    qr=qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M,box_size=14,border=4)
-    qr.add_data(payload);qr.make(fit=True);qr.make_image(fill_color='black',back_color='white').save(out/name)
+
+SSID = 'Team1_GimbalSpoon'
+PASSWORD = 'Team1_2026'
+APP_URL = 'http://192.168.4.1'
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qrmini  # noqa: E402  (small QR encoder in this folder; needs Pillow)
+
+out = root / 'demo_qr'
+out.mkdir(exist_ok=True)
+qrmini.save_png(f'WIFI:T:WPA;S:{SSID};P:{PASSWORD};;', out / '01_join_wifi.png')
+qrmini.save_png(APP_URL, out / '02_open_spoon.png')
 print('QR images generated in demo_qr/')

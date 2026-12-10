@@ -39,6 +39,7 @@ class String {
 struct FakeSerial {
   bool quiet = true;
   void begin(int) {}
+  explicit operator bool() const { return true; }
   void print(const char *t) { if (!quiet) std::printf("%s", t); }
   void println(const char *t) { if (!quiet) std::printf("%s\n", t); }
   int printf(const char *f, ...) { if (quiet) return 0; va_list a; va_start(a, f); int r = std::vprintf(f, a); va_end(a); return r; }
