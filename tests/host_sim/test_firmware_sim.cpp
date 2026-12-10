@@ -101,7 +101,7 @@ void hold(double r = 0, double p = 0) {
 void reboot() {  // fresh RAM, same flash
   mechanicsSet = calibrated = calibrating = false; mode = MODE_OFF; testPingSeen = false; pinSearchDone = false; i2cSda = i2cScl = -1; accelGain = 1.0f;
   estimatorReady = false; inUse = false; stillMs = busyMs = 0; motionDps = 0;
-  gyroBias[0] = gyroBias[1] = gyroBias[2] = 0; g_ledcDuty.clear(); plant.servoOff[0] = plant.servoOff[1] = 0;
+  gyroBias[0] = gyroBias[1] = gyroBias[2] = 0; eatOn = true; eatAxis = -1; eatDir = 0; eatAngleDeg = 0; g_ledcDuty.clear(); plant.servoOff[0] = plant.servoOff[1] = 0;
   setup();
 }
 const std::map<std::string, std::string> RIGHT = {{"swap", "0"}, {"sign1", "-1"}, {"sign2", "1"}, {"outer", "1"}};
@@ -115,7 +115,7 @@ int main() {
 
   // --- boot without saved setup ---
   check(!pwmOn() && js("level") == "1" && js("levelText") == "설정 필요", "fresh board: no pulses, auto leveling waits for setup");
-  check(WiFi.maxClients == 1 && js("battery") == "82" && js("fw") == "0.6.0", "1 Wi-Fi client, placeholder battery 82, fw 0.6.0");
+  check(WiFi.maxClients == 1 && js("battery") == "82" && js("fw") == "0.6.3-eat", "1 Wi-Fi client, placeholder battery 82, fw 0.6.3-eat");
   check(js("imu") == "true" && Wire.sda == 9 && Wire.scl == 8, "sensor found on the circuit's pins (SDA GPIO9, SCL GPIO8)");
   check(PIN_SERVO1 == 4 && PIN_SERVO2 == 3, "servo pins match the circuit (GPIO4, GPIO3)");
 
@@ -172,9 +172,12 @@ int main() {
 
   // --- large and fast corrections (up to about 75 deg, 180 deg/s) ---
   hold(0, 0);
-  run(4.0, [](double t) { plant.hRoll = 60 * fmin(t / 2.0, 1.0); });
-  snprintf(msg, sizeof msg, "handle tilted 60 deg sideways -> spoon tilt %.2f deg", plant.spoonTilt());
+  run(4.0, [](double t) { plant.hRoll = 45 * fmin(t / 2.0, 1.0); });
+  snprintf(msg, sizeof msg, "handle tilted 45 deg sideways -> spoon tilt %.2f deg", plant.spoonTilt());
   check(js("level") == "5" && plant.spoonTilt() < 1.5, msg);
+  run(2.0, [](double t) { plant.hRoll = 45 + 15 * fmin(t / 1.0, 1.0); });
+  snprintf(msg, sizeof msg, "60 deg sideways -> left-right servo stops at its 50 deg limit (spoon tilt %.1f deg, servo1 %d us)", plant.spoonTilt(), pulse1);
+  check(js("level") == "5" && fabs(plant.spoonTilt() - 10.0) < 2.0 && abs(pulse1 - 1500) <= (int)lroundf(50.0f / (scale / 100.0f)) + 1, msg);
   run(4.0, [](double t) { plant.hRoll = 60 - 60 * fmin(t / 2.0, 1.0); plant.hPitch = -50 * fmin(t / 2.0, 1.0); });
   snprintf(msg, sizeof msg, "handle tilted 50 deg forward -> spoon tilt %.2f deg", plant.spoonTilt());
   check(js("level") == "5" && plant.spoonTilt() < 1.5, msg);
@@ -263,6 +266,84 @@ int main() {
   check(js("level") == "6", "still detection works (rests after 60 s)");
   g_mpu.accelScale = 1.0f; g_prefs.erase("cal"); reboot();
   testPagePing = true; post("/api/mechanics", RIGHT); hold(0, 0); post("/api/calibrate"); run(2.5); post("/api/save"); testPagePing = false; run(4.5);
+
+  // --- servo protection (0.6.3): long holds at a large angle relax the servo, full range kept ---
+  {
+    hold(0, 0); run(1.0);
+    run(1.5, [](double t) { plant.hPitch = -70 * fmin(t / 0.5, 1.0); });
+    snprintf(msg, sizeof msg, "70 deg forward for 1 s -> still corrected with the full range (spoon %.2f deg, servo2 %d us)", plant.spoonTilt(), pulse2);
+    check(pulse2 > 0 && plant.spoonTilt() < 1.5 && !protectOn[1], msg);
+    run(1.2);
+    snprintf(msg, sizeof msg, "held at 70 deg for 2 s -> vertical servo relaxed (servo2 %d us), left-right still on (servo1 %d us)", pulse2, pulse1);
+    check(protectOn[1] && pulse2 == 0 && g_ledcDuty[PIN_SERVO2] == 0 && pulse1 > 0, msg);
+    run(1.0);
+    check(protectOn[1] && g_ledcDuty[PIN_SERVO2] == 0, "stays relaxed while the handle stays at 70 deg (no pulses)");
+    run(2.0, [](double t) { plant.hPitch = -70 + 40 * fmin(t / 0.5, 1.0); });
+    snprintf(msg, sizeof msg, "handle back to 30 deg -> servo works again (spoon %.2f deg)", plant.spoonTilt());
+    check(!protectOn[1] && pulse2 > 0 && plant.spoonTilt() < 1.5, msg);
+    run(4.0, [](double t) { for (int k = 0; k < 4; k++) if (t > k && t < k + 0.6) { plant.hPitch = -68; return; } plant.hPitch = -30; });
+    check(!protectOn[1], "short trips to 68 deg (0.6 s each) never trigger the protection");
+    hold(0, 0); run(1.0);
+  }
+
+  // --- eating angle (0.6.1): leveling unchanged; only pauses the eating direction at the recorded angle ---
+  {
+    auto pitchResidual = []() { M3 s = plant.spoon(); return asin(fmax(-1.0, fmin(1.0, -s.a[2][0]))) * 57.29577951; };
+    auto rollResidual = []() { M3 s = plant.spoon(); return atan2(s.a[2][1], s.a[2][2]) * 57.29577951; };
+    auto learn = []() { return post("/api/eat", {{"action", "learn"}}); };
+    // Values left by the 0.7.x test versions are ignored
+    g_prefs["sax"] = 1; g_prefs["sdir"] = -1; g_prefs["sscoop"] = 30.0f; g_prefs["sang"] = 12.0f;
+    reboot(); run(2.0);
+    check(js("eatSet") == "false" && js("eating") == "false", "nothing recorded (old test values ignored)");
+    run(2.0, [](double t) { plant.hPitch = -40 * fmin(t, 1.0); });
+    snprintf(msg, sizeof msg, "not recorded: 40 deg forward fully leveled (spoon %.2f deg)", plant.spoonTilt());
+    check(plant.spoonTilt() < 1.5, msg);
+    hold(0, -12); run(2.0);
+    auto small = learn();
+    check(small.code == 409 && st_find(small.body, "20~60"), "12 deg -> refused (record 20-60 deg)");
+    hold(0, -70); run(2.0);
+    check(learn().code == 409, "70 deg -> refused");
+    hold(0, -40); run(2.0);   // let the angle estimate settle after the jump
+    check(learn().code == 200 && js("eatSet") == "true" && jf("eatAngle") == 40.0f && jf("eatStart") == 35.0f &&
+          g_prefs["eax"] == 1 && g_prefs["eang"] == 40.0f, "tipped 40 deg like eating -> angle 40 recorded, pause from 35 deg");
+    hold(0, 0); run(1.0);
+    check(js("eating") == "false" && plant.spoonTilt() < 1.5, "normal posture -> full leveling");
+    run(2.0, [](double t) { plant.hPitch = -30 * fmin(t / 0.8, 1.0); });
+    snprintf(msg, sizeof msg, "forward 30 deg (below 35) -> still fully leveled (spoon %.2f deg)", plant.spoonTilt());
+    check(js("eating") == "false" && plant.spoonTilt() < 1.5, msg);
+    run(2.0, [](double t) { plant.hPitch = -30 - 10 * fmin(t / 0.6, 1.0); });
+    snprintf(msg, sizeof msg, "at the eating angle 40 deg -> forward leveling paused, spoon moves with the handle (%.1f deg)", pitchResidual());
+    check(js("eating") == "true" && fabsf(fabsf(pitchResidual()) - 40.0) < 2.0 && fabsf(jf("eatTilt") - 40.0f) < 2.0f, msg);
+    run(1.0, [](double t) { plant.hRoll = 15 * fmin(t / 0.5, 1.0); });
+    snprintf(msg, sizeof msg, "while eating, left-right is still leveled (roll left %.2f deg)", rollResidual());
+    check(fabsf(rollResidual()) < 2.0, msg);
+    plant.hRoll = 0; prevHandle = plant.handle(); run(0.5);
+    run(2.0, [](double t) { plant.hPitch = -40 + 40 * fmin(t / 0.8, 1.0); });
+    snprintf(msg, sizeof msg, "lifted back -> full leveling again (spoon %.2f deg)", plant.spoonTilt());
+    check(js("eating") == "false" && plant.spoonTilt() < 1.5, msg);
+    run(2.0, [](double t) { plant.hPitch = 40 * fmin(t, 1.0); });
+    check(js("eating") == "false" && plant.spoonTilt() < 1.5, "tilting the other way -> normal leveling");
+    hold(0, 0);
+    check(post("/api/eat", {{"action", "off"}}).code == 200 && g_prefs["eon"] == 0, "eating angle off (stored)");
+    run(2.0, [](double t) { plant.hPitch = -40 * fmin(t, 1.0); });
+    check(js("eating") == "false" && plant.spoonTilt() < 1.5, "off -> 40 deg fully leveled");
+    hold(0, 0);
+    post("/api/eat", {{"action", "on"}});
+    reboot(); run(2.0);
+    check(js("eatSet") == "true" && js("eatOn") == "true" && jf("eatAngle") == 40.0f, "after reboot the angle is kept");
+    run(2.0, [](double t) { plant.hPitch = -40 * fmin(t, 1.0); });
+    check(js("level") == "5" && js("eating") == "true", "after reboot it works without the phone");
+    hold(0, 0);
+    testPagePing = true; run(0.5);
+    post("/api/mode", {{"mode", "4"}, {"confirmed", "1"}});
+    run(2.0, [](double t) { plant.hPitch = -40 * fmin(t, 1.0); });
+    snprintf(msg, sizeof msg, "/test 20 s test is untouched (always full leveling, spoon %.2f deg)", plant.spoonTilt());
+    check(js("mode") == "4" && js("eating") == "false" && plant.spoonTilt() < 1.5, msg);
+    post("/api/stop"); hold(0, 0);
+    check(post("/api/eat", {{"action", "forget"}}).code == 200 && js("eatSet") == "false" && g_prefs["eang"] == 0, "record forgotten (app reset)");
+    check(post("/api/eat", {{"action", "x"}}).code == 400, "unknown action -> 400");
+    testPagePing = false; run(4.5);
+  }
 
   // --- reboot keeps app sensitivity ---
   reboot(); run(0.5);

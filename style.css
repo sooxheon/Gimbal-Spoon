@@ -1702,3 +1702,38 @@ svg {
     animation: none;
   }
 }
+
+/* 설정 → 측정 맨 아래 '설정 초기화' */
+.setting-item--reset .setting-label {
+  color: var(--red);
+}
+
+.info-box p + p {
+  margin-top: 6px;
+}
+
+.info-box p b {
+  margin-right: 6px;
+  color: var(--text-strong);
+}
+
+/* ---------- 식사 각도 시트 (device-link.js) ---------- */
+.info-row .is-busy {
+  color: var(--primary);
+}
+
+.info-row .eat-tilt {
+  font-size: 18px;
+  color: var(--primary);
+}
+
+.eat-note {
+  margin: 10px 2px 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--primary);
+}
+
+.eat-note:empty {
+  display: none;
+}

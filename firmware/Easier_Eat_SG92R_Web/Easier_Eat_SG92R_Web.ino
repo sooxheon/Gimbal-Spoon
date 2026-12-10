@@ -14,8 +14,17 @@
 //   - Auto leveling runs only when axis/sign and reference are set (saved setup).
 //   - Pauses (PWM off) while the /test page is open, when put down and still for 60 s,
 //     when the handle is tilted > 60 deg or > 30 deg from the reference, or when the IMU fails.
-//   - Spoon correction is limited to +-75 deg and 180 deg/s (MAX_CORRECTION_DEG, MAX_SPEED_DEG_S).
+//   - Spoon correction is limited to +-75 deg and 180 deg/s (MAX_CORRECTION_DEG, MAX_SPEED_DEG_S),
+//     and the left-right servo (servo 1) to +-50 deg (SERVO1_MAX_CORRECTION_DEG) so it never presses
+//     the spoon against the frame (0.6.2: a servo was damaged that way).
+//   - Servo protection (0.6.3): if a servo has been held at a large angle (> 60 deg) for 2 s, e.g.
+//     pressed against the frame or put down tilted, it is relaxed (no pulses) until the needed
+//     correction is below 50 deg again. Normal leveling and the full angle range are unchanged.
 //   - /test output modes (servo test, center, 20 s test) still need the page's heartbeat.
+//   - Eating angle (0.6.1, app setting): the leveling code is unchanged. Only after it has written the
+//     servos, eatStep() lets the servo of the eating direction go back to center while the handle is
+//     tipped to the recorded eating angle (spoon then moves with the handle like a normal spoon).
+//     Nothing happens until an angle is recorded; auto leveling only, not the /test 20 s test.
 //   - Turning the power switch off is the real "off". Keep it within reach.
 // This is a prototype. It is NOT validated tremor cancellation or a medical device.
 
@@ -38,7 +47,7 @@
 
 // ===================== Settings you may change =====================
 #define USE_CAPTIVE_PORTAL 1   // 1: phone shows the app right after joining Wi-Fi
-const char *FW_VERSION = "0.6.0";
+const char *FW_VERSION = "0.6.3-eat";
 const char *AP_SSID = "Team1_GimbalSpoon";
 const char *AP_PASS = "Team1_2026";   // >= 8 chars. If changed, regenerate the QR codes.
 const char *AP_IP_STR = "192.168.4.1";
@@ -61,6 +70,11 @@ const int PULSE_MAX_US = 2400;       // if a servo buzzes or hits its end stop, 
 const int TEST_OFFSET_US = 60;
 const float MAX_CORRECTION_DEG = 75.0f;   // largest spoon correction per axis (frame allows ~90 deg)
 const float MAX_SPEED_DEG_S = 180.0f;     // fastest spoon correction speed
+const float SERVO1_MAX_CORRECTION_DEG = 50.0f;   // left-right servo (servo 1): smaller limit, keeps the spoon off the frame
+// Servo protection: long holds at a large angle (pressing on the frame) relax that servo.
+const float PROTECT_DEG = 60.0f;              // servo angle from center that counts as "large"
+const uint32_t PROTECT_HOLD_MS = 2000;        // held that long -> relax the servo
+const float PROTECT_RESUME_DEG = 50.0f;       // resume when the needed correction is below this
 
 const uint32_t SAMPLE_US = 10000;            // 100 Hz sensor / control period
 const uint32_t SERVO_TEST_MS = 4000;
@@ -83,6 +97,13 @@ const uint32_t IN_USE_ON_MS = 1000, IN_USE_OFF_STILL_MS = 5000;
 
 const float THRESHOLD_MIN = 0.2f, THRESHOLD_MAX = 3.0f, THRESHOLD_DEFAULT = 0.8f;
 const float SCALE_MIN = 4.0f, SCALE_MAX = 20.0f, SCALE_DEFAULT = 9.0f;  // spoon deg per 100 us
+
+// Eating angle (app setting): pause the leveling of the eating direction while the handle is tipped this far.
+const float EAT_ANGLE_MIN_DEG = 20.0f, EAT_ANGLE_MAX_DEG = 60.0f;   // recorded eating angle (handle tilt)
+const float EAT_MARGIN_DEG = 5.0f;           // pause starts 5 deg before the recorded angle
+const float EAT_HYST_DEG = 5.0f;             // ... and ends 5 deg below that
+const float EAT_FADE_IN_S = 0.3f;            // leveling -> paused
+const float EAT_FADE_OUT_S = 0.25f;          // paused -> leveling again
 
 const int CAL_SAMPLES = 200;                 // ~2 s at 100 Hz
 const float CAL_GYRO_STD_LIMIT_DPS = 3.0f;   // larger -> "moved during calibration"
@@ -141,6 +162,15 @@ bool mechanicsSet = false, swapAxes = false;
 int sign1 = 1, sign2 = 1, outerServo = 1;
 bool autoLevel = true;
 bool setupSaved = false;                     // mechanics + reference stored in flash
+bool eatOn = true;                           // eating angle switch
+int eatAxis = -1, eatDir = 0;                // eating direction (axis 0 roll / 1 pitch, sign), -1 = not recorded
+float eatAngleDeg = 0;                       // recorded eating angle
+bool eatActive = false;                      // handle is at the eating angle now
+float eatBlend = 0;                          // 0 = normal leveling, 1 = eating direction paused
+uint32_t eatLastMs = 0;
+bool protectOn[2] = {false, false};          // servo relaxed by the protection
+uint32_t protectHoldMs[2] = {0, 0}, protectLastMs = 0;
+char eatMsg[160] = "";
 
 // ----- output -----
 int mode = MODE_OFF;
@@ -181,8 +211,14 @@ static uint32_t dutyFor(int us) {
   return (uint32_t)(((uint64_t)us * (1ULL << LEDC_BITS) + 10000ULL) / 20000ULL);
 }
 
+// Servo protection (see protectStep): a relaxed servo gets no pulses during auto leveling.
+static bool servoRelaxed(int pin) {
+  if (level != LV_ACTIVE || mode != MODE_OFF || calibrating) return false;
+  return (pin == PIN_SERVO1 && protectOn[0]) || (pin == PIN_SERVO2 && protectOn[1]);
+}
+
 static void writeServo(int pin, int &store, int us) {
-  if (us <= 0) { ledcWrite(pin, 0); store = 0; return; }
+  if (us <= 0 || servoRelaxed(pin)) { ledcWrite(pin, 0); store = 0; return; }
   us = clampi(us, PULSE_MIN_US, PULSE_MAX_US);
   ledcWrite(pin, dutyFor(us));
   store = us;
@@ -490,14 +526,93 @@ static int controlStep(float dt) {
   int pulseRoom = (PULSE_CENTER_US - PULSE_MIN_US < PULSE_MAX_US - PULSE_CENTER_US) ? PULSE_CENTER_US - PULSE_MIN_US : PULSE_MAX_US - PULSE_CENTER_US;
   float limitUs = fminf(MAX_CORRECTION_DEG / degPerUs, (float)pulseRoom);
   float slewUs = MAX_SPEED_DEG_S / degPerUs;
+  float limit1Us = fminf(limitUs, SERVO1_MAX_CORRECTION_DEG / degPerUs);   // left-right servo
   for (int s = 1; s <= 2; s++) {
     int sign = (s == 1) ? sign1 : sign2;
-    float wanted = sign * spoon::compensationUs(delta[axisOfServo(s)], threshold, degPerUs, limitUs);
+    float wanted = sign * spoon::compensationUs(delta[axisOfServo(s)], threshold, degPerUs, (s == 1) ? limit1Us : limitUs);
     spoon::slewTo(outUs[s - 1], wanted, dt, slewUs);
   }
   writeServo(PIN_SERVO1, pulse1, PULSE_CENTER_US + (int)lroundf(outUs[0]));
   writeServo(PIN_SERVO2, pulse2, PULSE_CENTER_US + (int)lroundf(outUs[1]));
   return CTL_OK;
+}
+
+// ===================== Eating angle (added on top of the leveling, which is unchanged) =====================
+static void loadEat() {
+  eatOn = prefs.getBool("eon", true);
+  int ax = prefs.getInt("eax", -1), dir = prefs.getInt("edir", 0);
+  float ang = prefs.getFloat("eang", 0);
+  if ((ax == 0 || ax == 1) && (dir == 1 || dir == -1) && isfinite(ang) && ang >= EAT_ANGLE_MIN_DEG && ang <= EAT_ANGLE_MAX_DEG) {
+    eatAxis = ax; eatDir = dir; eatAngleDeg = ang;
+  }
+}
+
+static bool eatReady() { return eatOn && eatAxis >= 0 && calibrated; }
+
+// Handle tilt toward the recorded eating direction (deg, + = toward eating).
+static float eatTilt() {
+  if (eatAxis < 0 || !calibrated) return 0;
+  float delta[2], absMax;
+  handleDelta(delta, absMax);
+  return eatDir * delta[eatAxis];
+}
+
+// Called right after controlStep() in auto leveling. controlStep() is not changed and keeps
+// computing the full correction (outUs). This only rewrites the pulse of the servo that turns the
+// spoon in the eating direction: from the full correction toward center while eating.
+static void eatStep(float dt) {
+  uint32_t now = millis();
+  if (!eatReady() || (uint32_t)(now - eatLastMs) > 100) { eatBlend = 0; eatActive = false; }   // fresh start
+  eatLastMs = now;
+  if (!eatReady()) return;
+  float tilt = eatTilt();
+  float start = eatAngleDeg - EAT_MARGIN_DEG;
+  if (!eatActive && tilt >= start) eatActive = true;
+  else if (eatActive && tilt < start - EAT_HYST_DEG) eatActive = false;
+  float step = dt / (eatActive ? EAT_FADE_IN_S : EAT_FADE_OUT_S);
+  eatBlend = spoon::clampf(eatBlend + (eatActive ? step : -step), 0.0f, 1.0f);
+  if (eatBlend <= 0) return;                   // normal leveling: pulses from controlStep() stay
+  for (int s = 1; s <= 2; s++) {
+    if (axisOfServo(s) != eatAxis) continue;
+    int us = PULSE_CENTER_US + (int)lroundf((1.0f - eatBlend) * outUs[s - 1]);
+    if (s == 1) writeServo(PIN_SERVO1, pulse1, us);
+    else writeServo(PIN_SERVO2, pulse2, us);
+  }
+}
+
+// ===================== Servo protection (after the leveling, which is unchanged) =====================
+// Runs after controlStep() and eatStep(). Looks at the pulse each servo actually got.
+// controlStep() keeps computing outUs while a servo is relaxed; writeServo() just sends no pulses.
+// A servo held more than PROTECT_DEG from center for PROTECT_HOLD_MS gets no pulses (relaxes) until
+// the correction the leveling wants (outUs) is back below PROTECT_RESUME_DEG.
+static void protectStep(float dt) {
+  uint32_t now = millis();
+  if ((uint32_t)(now - protectLastMs) > 100) {   // fresh start after a pause
+    protectOn[0] = protectOn[1] = false;
+    protectHoldMs[0] = protectHoldMs[1] = 0;
+  }
+  protectLastMs = now;
+  float degPerUs = scale / 100.0f;
+  for (int s = 1; s <= 2; s++) {
+    int i = s - 1;
+    if (!protectOn[i]) {
+      int pulse = (s == 1) ? pulse1 : pulse2;
+      float servoDeg = pulse > 0 ? fabsf((float)(pulse - PULSE_CENTER_US)) * degPerUs : 0.0f;
+      protectHoldMs[i] = servoDeg > PROTECT_DEG ? protectHoldMs[i] + (uint32_t)(dt * 1000.0f) : 0;
+      if (protectHoldMs[i] >= PROTECT_HOLD_MS) {
+        protectOn[i] = true;
+        Serial.printf("[PROTECT] servo %d held over %.0f deg for %lu s -> relaxed\n", s, PROTECT_DEG, (unsigned long)(PROTECT_HOLD_MS / 1000));
+      }
+    } else if (fabsf(outUs[i]) * degPerUs < PROTECT_RESUME_DEG) {
+      protectOn[i] = false;
+      protectHoldMs[i] = 0;
+      Serial.printf("[PROTECT] servo %d back to normal\n", s);
+    }
+    if (protectOn[i]) {                         // stop now; writeServo() keeps it off while relaxed
+      if (s == 1) writeServo(PIN_SERVO1, pulse1, 0);
+      else writeServo(PIN_SERVO2, pulse2, 0);
+    }
+  }
 }
 
 static bool testSessionActive(uint32_t nowMs) {
@@ -531,6 +646,10 @@ static void updateAutoLevel(uint32_t nowMs, float dt, bool stalled) {
       if (stalled) break;                       // hold the last command for this period
       int r = controlStep(dt);
       if (r != CTL_OK) setLevel(LV_SUSPEND, nowMs);
+      else {
+        eatStep(dt);                            // eating angle (does nothing until an angle is recorded)
+        protectStep(dt);                        // relax a servo held at a large angle for too long
+      }
       break;
     }
     case LV_REST:
@@ -599,7 +718,9 @@ static void sendState() {
   float hr, hp, rr = 0, rp = 0;
   handleAngles(hr, hp);
   if (calibrated) referenceAngles(rr, rp);
-  char json[1200];
+  float eTilt = eatTilt();
+  bool eatingNow = eatReady() && eatBlend > 0 && level == LV_ACTIVE;
+  char json[1500];
   snprintf(json, sizeof json,
            "{\"fw\":\"%s\",\"imu\":%s,\"imuError\":\"%s\",\"whoami\":%u,\"status\":\"%s\",\"mode\":%d,\"remainingMs\":%lu,"
            "\"roll\":%.2f,\"pitch\":%.2f,\"refRoll\":%.2f,\"refPitch\":%.2f,\"dRoll\":%.2f,\"dPitch\":%.2f,"
@@ -608,6 +729,7 @@ static void sendState() {
            "\"swap\":%d,\"sign1\":%d,\"sign2\":%d,\"outer\":%d,\"mechanicsSet\":%s,"
            "\"autoLevel\":%s,\"setupSaved\":%s,\"level\":%d,\"levelText\":\"%s\","
            "\"inUse\":%s,\"motion\":%.1f,\"tremorHz\":%.2f,\"tremorG\":%.3f,"
+           "\"eatOn\":%s,\"eatSet\":%s,\"eatAngle\":%.0f,\"eatStart\":%.0f,\"eatTilt\":%.1f,\"eating\":%s,"
            "\"battery\":%d,\"batteryMeasured\":false}",
            FW_VERSION, imuOk ? "true" : "false", imuError, whoAmI, status, mode, (unsigned long)remaining,
            finiteOr0(hr), finiteOr0(hp), rr, rp,
@@ -617,6 +739,8 @@ static void sendState() {
            swapAxes ? 1 : 0, sign1, sign2, outerServo, mechanicsSet ? "true" : "false",
            autoLevel ? "true" : "false", setupSaved ? "true" : "false", level, LEVEL_TEXT[level],
            inUse ? "true" : "false", finiteOr0(motionDps), finiteOr0(tremor.hz()), finiteOr0(tremor.g()),
+           eatOn ? "true" : "false", eatAxis >= 0 ? "true" : "false", eatAngleDeg, eatAngleDeg - EAT_MARGIN_DEG, finiteOr0(eTilt),
+           eatingNow ? "true" : "false",
            BATTERY_PLACEHOLDER_PCT);
   server.sendHeader("Cache-Control", "no-store");
   server.send(code, "application/json", json);
@@ -714,6 +838,45 @@ static void handleSave() {
   setupSaved = mechanicsSet && calibrated;
   lastMsg = setupSaved ? "저장 완료 · 전원을 켜면 자동으로 수평 보정이 작동합니다"
                        : "임계값·계수만 저장됨 · 자동 보정에는 축·방향 적용과 영점이 필요합니다";
+  sendState();
+}
+
+// Eating angle: action=learn (tip the spoon the way you eat, then record), on, off, forget. Stored right away.
+static void handleEat() {
+  String a = server.arg("action");
+  if (a == "learn") {
+    if (!imuOk || !estimatorReady) return sendError(409, "센서가 연결되지 않았습니다.");
+    if (!calibrated) return sendError(409, "영점 설정을 먼저 하세요.");
+    float delta[2], absMax;
+    handleDelta(delta, absMax);
+    int ax = fabsf(delta[0]) >= fabsf(delta[1]) ? AXIS_ROLL : AXIS_PITCH;
+    float d = delta[ax], mag = fabsf(d);
+    if (mag < EAT_ANGLE_MIN_DEG - 0.5f || mag > EAT_ANGLE_MAX_DEG + 0.5f) {
+      char e[180];
+      snprintf(e, sizeof e, "지금 손잡이가 %.0f° 숙여져 있습니다. 밥을 뜰 때처럼 %.0f~%.0f° 사이로 숙인 채로 기록하세요.",
+               mag, EAT_ANGLE_MIN_DEG, EAT_ANGLE_MAX_DEG);
+      return sendError(409, e);
+    }
+    eatAxis = ax;
+    eatDir = d > 0 ? 1 : -1;
+    eatAngleDeg = roundf(spoon::clampf(mag, EAT_ANGLE_MIN_DEG, EAT_ANGLE_MAX_DEG));
+    eatOn = true;
+    prefs.putInt("eax", eatAxis); prefs.putInt("edir", eatDir); prefs.putFloat("eang", eatAngleDeg); prefs.putBool("eon", true);
+    snprintf(eatMsg, sizeof eatMsg, "식사 각도 기록: %s %+.0f° · %.0f° 넘게 숙이면 그 방향 보정을 잠시 멈춥니다",
+             ax == AXIS_ROLL ? "Roll" : "Pitch", d, eatAngleDeg - EAT_MARGIN_DEG);
+  } else if (a == "on" || a == "off") {
+    eatOn = (a == "on");
+    prefs.putBool("eon", eatOn);
+    snprintf(eatMsg, sizeof eatMsg, "식사 각도 %s", eatOn ? "켜짐" : "꺼짐");
+  } else if (a == "forget") {
+    eatAxis = -1; eatDir = 0; eatAngleDeg = 0;
+    prefs.putInt("eax", -1); prefs.putInt("edir", 0); prefs.putFloat("eang", 0);
+    snprintf(eatMsg, sizeof eatMsg, "식사 각도 기록을 지웠습니다");
+  } else {
+    return sendError(400, "action은 learn, on, off, forget 중 하나입니다.");
+  }
+  lastMsg = eatMsg;
+  Serial.printf("[EAT] %s\n", eatMsg);
   sendState();
 }
 
@@ -830,6 +993,7 @@ void setup() {
 
   prefs.begin("easiereat", false);
   loadAll();
+  loadEat();
   tremor.begin();
 
   imuOk = imuInit();
@@ -853,6 +1017,7 @@ void setup() {
   server.on("/api/mechanics", HTTP_POST, handleMechanics);
   server.on("/api/calibrate", HTTP_POST, handleCalibrate);
   server.on("/api/mode", HTTP_POST, handleMode);
+  server.on("/api/eat", HTTP_POST, handleEat);
   server.onNotFound(handleNotFound);
   server.begin();
 

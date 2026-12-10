@@ -1107,6 +1107,36 @@
       });
     },
 
+    // 설정 → 측정 맨 아래: 설정을 처음 상태로 (식사 기록·프로필은 그대로)
+    resetSettings() {
+      showOptionSheet({
+        title: '설정 초기화',
+        desc: '설정을 처음 상태로 되돌릴까요?',
+        body: `
+          <div class="info-box">
+            <p><b>처음 상태로</b> 민감도(${SENS_LABEL[DEFAULT_SETTINGS.sensitivity]}), 식사 각도(기록 지움), 식사 자동 기록(켜짐), 떨림 세기 단위(g), 식사 알림(${NOTIFY_LABEL[DEFAULT_SETTINGS.notify]}), 사용하는 손</p>
+            <p><b>그대로</b> 식사 기록, 프로필, 스푼 영점·축 설정</p>
+          </div>`,
+        actions: [
+          { label: '취소', kind: 'soft' },
+          {
+            label: '초기화',
+            kind: 'danger',
+            onClick() {
+              const keep = { name: settings.name, bio: settings.bio, nameSet: settings.nameSet };
+              Object.assign(settings, DEFAULT_SETTINGS, keep);
+              saveSettings();
+              renderSettings();
+              applyUnits();
+              emit('setting', { key: 'sensitivity', value: settings.sensitivity }); // 기기에도 민감도 전달
+              emit('settingsReset'); // device-link.js: 보드의 식사 각도 기록 지움
+              toast('설정을 처음 상태로 되돌렸어요');
+            },
+          },
+        ],
+      });
+    },
+
     autoRecord() {
       updateSetting('autoRecord', !settings.autoRecord);
       toast(settings.autoRecord ? '스푼을 들면 자동으로 측정을 시작해요' : '식사 자동 기록을 껐어요');
@@ -1513,6 +1543,8 @@
     settings,
     device,
     config: CONFIG,
+    // device-link.js 가 설정 시트(식사 각도)를 같은 디자인으로 띄울 때 사용
+    ui: { showOptionSheet, closeSheet: () => closeSheet(optLayer), toast },
   };
 
   /* =========================================================
