@@ -59,8 +59,11 @@
     // Retain the actual app HTML/CSS and functions. Replace only the two script tags.
     const closing='</'+'script>';
     if(a.toLowerCase().includes(closing)||d.toLowerCase().includes(closing))throw Error('예상하지 못한 스크립트 종료 태그');
-    h=replace(h,'<script src="app.js" onerror="document.getElementById(\'loadError\').classList.add(\'is-show\')">'+closing,'<script>\n'+a+'\n'+closing);
-    h=replace(h,'<script src="device-link.js">'+closing,'<script>\n'+d+'\n'+closing);
+    // 스크립트 주소 뒤의 ?v=버전 표시가 있어도 찾도록 (index.html 이 바뀌어도 동작)
+    const swap=(html,name,code)=>{const re=new RegExp('<script src="'+name.replace('.','\\.')+'(\\?[^"]*)?"[^>]*>'+closing);
+      if(!re.test(html))throw Error('원본 웹 구조가 바뀌었습니다: '+name);return html.replace(re,()=>'<script>\n'+code+'\n'+closing);};
+    h=swap(h,'app.js',a);
+    h=swap(h,'device-link.js',d);
     document.open();document.write(h);document.close();
   }catch(e){document.getElementById('loading').textContent='데모를 불러오지 못했어요. demo.html을 index.html, app.js, device-link.js, style.css가 있는 동일한 웹 폴더에 올려 주세요. ('+e.message+')';}
 })();
