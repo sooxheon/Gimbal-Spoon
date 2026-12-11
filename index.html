@@ -6,7 +6,28 @@
   <meta name="theme-color" content="#f7faff" />
   <title>온결 스푼</title>
   <!-- Pretendard 폰트: 스푼 보드에는 인터넷이 없어서 style.css 의 @font-face 로 앱 안에 담은 글꼴을 씀 -->
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=0.6.3" />
+  <!-- 휴대폰에서 앱이 멈추면 원인을 화면에 보여 줌 (PC 없이 오류 확인용) -->
+  <script>
+    window.addEventListener('error', function (e) {
+      if (window.Spoon) return; // 앱이 이미 시작됐으면 표시 안 함
+      var msg = (e && e.message) || '알 수 없는 오류';
+      var where = e && e.filename ? ' (' + String(e.filename).split('/').pop().split('?')[0] + ':' + e.lineno + ')' : '';
+      function show() {
+        var box = document.getElementById('loadError');
+        if (!box) return;
+        box.innerHTML = '';
+        box.appendChild(document.createTextNode('앱을 실행하지 못했어요. 이 화면을 그대로 보내 주세요.'));
+        box.appendChild(document.createElement('br'));
+        box.appendChild(document.createTextNode(msg + where));
+        box.appendChild(document.createElement('br'));
+        box.appendChild(document.createTextNode(navigator.userAgent));
+        box.classList.add('is-show');
+      }
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', show);
+      else show();
+    });
+  </script>
 </head>
 <body>
   <div class="app" id="app">
@@ -423,8 +444,8 @@
     index.html 과 같은 폴더에 <b>app.js</b> 라는 이름으로 있는지 확인해 주세요.<br />
     (메모장으로 저장했다면 app.js.txt 로 저장됐을 수 있어요)
   </div>
-  <script src="app.js" onerror="document.getElementById('loadError').classList.add('is-show')"></script>
+  <script src="app.js?v=0.6.3" onerror="document.getElementById('loadError').classList.add('is-show')"></script>
   <!-- 스푼 기기 연결 (기기가 없으면 아무것도 하지 않음) -->
-  <script src="device-link.js"></script>
+  <script src="device-link.js?v=0.6.3"></script>
 </body>
 </html>

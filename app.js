@@ -1529,7 +1529,7 @@
     show: showScreen,
     renderReport,
     on(type, fn) {
-      (listeners[type] ||= []).push(fn);
+      (listeners[type] = listeners[type] || []).push(fn); // 구형 휴대폰 브라우저 호환
     },
     get state() {
       return measureState;
