@@ -1,4 +1,8 @@
 01_join_wifi.png: Wi-Fi Team1_GimbalSpoon / password Team1_2026
 02_open_spoon.png: http://192.168.4.1  (team app; setup page for the team: http://192.168.4.1/test)
 Connect Wi-Fi FIRST. Most phones then open the app automatically.
-These QR codes are for local on-site demonstration only.
+01 and 02 work only while the spoon is switched on (the app lives on the spoon's board).
+
+03_app_online.png: https://sooxheon.github.io/Gimbal-Spoon/
+App without the spoon, over the internet (demo values; no real measurement).
+Needs GitHub Pages turned on once: repo Settings -> Pages -> Deploy from a branch -> main / (root) -> Save.

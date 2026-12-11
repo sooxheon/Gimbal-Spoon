@@ -5,6 +5,8 @@
    - 스푼 보드가 이 페이지를 보여줄 때(http://192.168.4.1) 또는
      개발용 server.py 로 열었을 때(http://127.0.0.1:8000) 기기와 연결됨.
    - 기기가 없으면(파일로 열기, 일반 웹 호스팅 등) 아무것도 바꾸지 않음 → 기존 데모 그대로.
+   - 인터넷 주소(https, 예: GitHub Pages 둘러보기 주소)로 열었을 때는 기기에 연결을 시도하지 않음.
+     스푼 보드는 http 로만 열리므로 https 페이지에서는 어차피 연결할 수 없음.
 
    하는 일
    - 0.5초마다 /api/state 를 읽어 실시간 떨림(Hz, g)과 기기 상태를 앱에 반영
@@ -18,6 +20,7 @@
 
   const Spoon = window.Spoon;
   if (!Spoon) return;
+  if (location.protocol === 'https:') return; // 인터넷 둘러보기 주소: 데모 화면만
 
   const POLL_MS = 500;
   const OFFLINE_AFTER_FAILS = 3;
