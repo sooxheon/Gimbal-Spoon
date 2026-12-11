@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>온결 스푼 · 온라인 데모</title>
+<style>html{color-scheme:light;background:#f7faff;color:#46536a;font-family:system-ui,sans-serif}body{margin:24px}#loading{line-height:1.6}</style>
+</head>
+<body><p id="loading" role="status">온결 스푼 온라인 데모를 불러오는 중이에요.</p>
+<script>
+(async()=>{
+  'use strict';
+  const read=async p=>{const r=await fetch(p,{cache:'no-store'});if(!r.ok)throw Error(p+': '+r.status);return r.text();};
+  const replace=(s,old,next)=>{if(!s.includes(old))throw Error('원본 웹 구조가 바뀌었습니다: '+old.slice(0,80));return s.replace(old,next);};
+  try {
+    let [h,a,d]=await Promise.all(['index.html','app.js','device-link.js'].map(read));
+    a=replace(a,"'ongyeol-spoon:settings'","'ongyeol-spoon:demo-v2:settings'");
+    a=replace(a,"'ongyeol-spoon:history'","'ongyeol-spoon:demo-v2:history'");
+    a=replace(a,"alias: '온결 스푼'","alias: '온결 스푼 · 데모'");
+    a=replace(a,"model: 'Gimbal 225496156'","model: 'Gimbal Spoon · 가상 기기'");
+    a=replace(a,"? `연결됨${Number.isFinite(device.battery) ? ` · 배터리 ${Math.round(device.battery)}%` : ''}`","? `데모 연결${Number.isFinite(device.battery) ? ` · 예시 배터리 ${Math.round(device.battery)}%` : ''}`");
+    a=replace(a,"'<span class=\"is-on\">연결됨</span>'","'<span class=\"is-on\">데모 연결</span>'");
+    d=replace(d,"if (location.protocol === 'https:') return; // 인터넷 둘러보기 주소: 데모 화면만","// Demo: all hardware requests are simulated locally.");
+    const start=d.indexOf('  async function request(path, data) {'),end=d.indexOf('\n  function pushSensitivity',start);
+    if(start<0||end<0)throw Error('기기 연결 코드 구조가 바뀌었습니다.');
+    d=d.slice(0,start)+String.raw`  const angleKey = 'ongyeol-spoon:demo-v2:eat';
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(angleKey) || '{}') || {}; } catch {}
+  let tilt=35,eatSet=saved.eatSet===true,eatAngle=Number(saved.eatAngle)||0,eatOn=true,threshold=0.3,motionUntil=0;
+  document.getElementById('demoMotion')?.addEventListener('click',()=>{
+    motionUntil=Date.now()+4000;
+    Spoon.ui?.toast('가상 움직임을 발생시켰어요');
+  });
+  function saveAngle(){try{localStorage.setItem(angleKey,JSON.stringify({eatSet,eatAngle}));}catch{}}
+  function mockState(){
+    const slider=document.getElementById('demoTilt');
+    if(slider)tilt=Number(slider.value);
+    const t=Date.now()/1000,eatStart=Math.max(0,eatAngle-5);
+    return {battery:82,fw:'DEMO',level:5,mode:4,levelText:'데모 작동 중',eatOn,eatSet,eatAngle,eatStart,eatTilt:tilt,dRoll:0,dPitch:tilt,eating:eatSet&&eatOn&&tilt>=eatStart,inUse:Date.now()<motionUntil,tremorHz:4.2+0.45*Math.sin(t*0.8),tremorG:0.18+0.035*Math.sin(t*1.4)};
+  }
+  async function request(path,data={}){
+    if(path==='/api/settings')threshold=Number(data.threshold)||0.3;
+    else if(path==='/api/eat'){
+      if(data.action==='learn'){mockState();eatAngle=Math.max(20,Math.min(60,Math.round(tilt)));eatSet=true;eatOn=true;}
+      else if(data.action==='forget'){eatSet=false;eatAngle=0;}
+      else if(data.action==='on')eatOn=true;
+      else if(data.action==='off')eatOn=false;
+      saveAngle();
+    }else if(path!=='/api/state')throw Error('지원하지 않는 데모 요청');
+    return mockState();
+  }
+`+d.slice(end);
+    d=replace(d,'<p class="eat-note" id="eatNote" role="status"></p>','<label for="demoTilt" style="display:block;margin:12px 0 4px;font-size:14px">가상 손잡이 각도 (20–60°)</label><input id="demoTilt" type="range" min="20" max="60" value="${tilt}" style="width:100%;accent-color:#4882ed"><p class="eat-note" id="eatNote" role="status"></p>');
+    d=replace(d,'버튼을 누르고 ${RECORD_DELAY_S}초 안에 밥을 뜰 때처럼 손잡이를 숙이세요 (20~60°).','슬라이더로 가상 손잡이 각도를 정한 뒤 기록해 보세요. 실제 기기 측정값이 아닙니다.');
+    d=replace(d,'밥을 뜰 때처럼 손잡이를 숙이고 멈추세요… ${i}','슬라이더의 가상 각도를 기록합니다… ${i}');
+    h=replace(h,'<title>온결 스푼</title>','<title>온결 스푼 · 온라인 데모</title><meta name="color-scheme" content="light"><style>:root{color-scheme:light!important}.demo-notice{position:absolute;z-index:15;top:42px;left:50%;transform:translateX(-50%);padding:3px 9px;border-radius:12px;background:#e2edff;color:#315d9f;font:600 10px/1.2 Pretendard,sans-serif;white-space:nowrap}.demo-notice button{margin-left:7px;color:#315d9f;text-decoration:underline}</style>');
+    h=replace(h,'<div class="app" id="app">','<div class="app" id="app"><div class="demo-notice" role="note">온라인 데모 · 예시값 <button id="demoMotion" type="button">가상 움직임</button></div>');
+    // Retain the actual app HTML/CSS and functions. Replace only the two script tags.
+    const closing='</'+'script>';
+    if(a.toLowerCase().includes(closing)||d.toLowerCase().includes(closing))throw Error('예상하지 못한 스크립트 종료 태그');
+    h=replace(h,'<script src="app.js" onerror="document.getElementById(\'loadError\').classList.add(\'is-show\')">'+closing,'<script>\n'+a+'\n'+closing);
+    h=replace(h,'<script src="device-link.js">'+closing,'<script>\n'+d+'\n'+closing);
+    document.open();document.write(h);document.close();
+  }catch(e){document.getElementById('loading').textContent='데모를 불러오지 못했어요. demo.html을 index.html, app.js, device-link.js, style.css가 있는 동일한 웹 폴더에 올려 주세요. ('+e.message+')';}
+})();
+</script>
+</body>
+</html>
